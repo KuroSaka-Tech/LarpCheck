@@ -6,7 +6,10 @@
   "author": "Plasmo Corp. <foss@plasmo.com>",
   "scripts": {
     "dev": "plasmo dev --no-cs-reload",
+    "dev:firefox": "plasmo dev --target=firefox-mv2 --no-cs-reload",
     "build": "plasmo build",
+    "build:firefox": "plasmo build --target=firefox-mv2",
+    "package:firefox": "plasmo build --target=firefox-mv2 --zip",
     "package": "plasmo package"
   },
   "dependencies": {
