@@ -506,7 +506,6 @@ export async function safeFetchResource(
 
 function decodeHtmlEntities(input: string): string {
   return input
-    .replace(/&amp;/gi, "&")
     .replace(/&lt;/gi, "<")
     .replace(/&gt;/gi, ">")
     .replace(/&quot;/gi, '"')
@@ -517,6 +516,7 @@ function decodeHtmlEntities(input: string): string {
         ? String.fromCodePoint(code)
         : "";
     })
+    .replace(/&amp;/gi, "&")
     .trim();
 }
 
