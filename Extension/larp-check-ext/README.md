@@ -42,6 +42,10 @@ npm run build
 
 This should create a production bundle for your extension, ready to be zipped and published to the stores.
 
+## Firefox build
+
+This project uses Plasmo's supported Firefox MV2 target. Run `npm run dev:firefox` to develop or `npm run package:firefox` to create the production bundle and ZIP under `build/firefox-mv2-prod`. Plasmo generates the target-specific `manifest.json` from the manifest configuration in `package.json`, translating host permissions for Firefox.
+
 ## Submit to the webstores
 
 The easiest way to deploy your Plasmo extension is to use the built-in [bpp](https://bpp.browser.market) GitHub action. Prior to using this action however, make sure to build your extension and upload the first version to the store to establish the basic credentials. Then, simply follow [this setup instruction](https://docs.plasmo.com/framework/workflows/submit) and you should be on your way for automated submission!
