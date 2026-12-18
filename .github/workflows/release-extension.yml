@@ -1,0 +1,163 @@
+name: Release extension
+
+on:
+  push:
+    tags:
+      - "ext-v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag (e.g. ext-v0.0.1)"
+        required: true
+        type: string
+      draft:
+        description: "Create or update as draft release"
+        required: false
+        default: true
+        type: boolean
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-extension-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build-and-release:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    defaults:
+      run:
+        shell: bash
+        working-directory: Extension/larp-check-ext
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Resolve and validate release inputs
+        id: meta
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref_name }}
+          INPUT_TAG: ${{ inputs.tag }}
+          INPUT_DRAFT: ${{ inputs.draft }}
+        run: |
+          set -euo pipefail
+          if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+            TAG_NAME="$INPUT_TAG"
+            IS_DRAFT="$INPUT_DRAFT"
+          else
+            TAG_NAME="$REF_NAME"
+            IS_DRAFT="false"
+          fi
+          if [[ ! "$TAG_NAME" =~ ^ext-v[0-9A-Za-z._-]+$ ]]; then
+            echo "::error::Tag must match ^ext-v[0-9A-Za-z._-]+$"
+            exit 1
+          fi
+          {
+            echo "tag=$TAG_NAME"
+            echo "draft=$IS_DRAFT"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Validate required build variables
+        env:
+          PLASMO_PUBLIC_ANALYSIS_API_BASE_URL: ${{ vars.PLASMO_PUBLIC_ANALYSIS_API_BASE_URL }}
+          PLASMO_PUBLIC_ANALYSIS_API_HOST_PERMISSION: ${{ vars.PLASMO_PUBLIC_ANALYSIS_API_HOST_PERMISSION }}
+        run: |
+          set -euo pipefail
+          missing=0
+          if [ -z "${PLASMO_PUBLIC_ANALYSIS_API_BASE_URL:-}" ]; then
+            echo "::error::Missing repository variable PLASMO_PUBLIC_ANALYSIS_API_BASE_URL"
+            missing=1
+          elif [[ ! "$PLASMO_PUBLIC_ANALYSIS_API_BASE_URL" =~ ^https?://[^[:space:]]+$ ]]; then
+            echo "::error::PLASMO_PUBLIC_ANALYSIS_API_BASE_URL must be an http:// or https:// URL without whitespace"
+            missing=1
+          fi
+          if [ -z "${PLASMO_PUBLIC_ANALYSIS_API_HOST_PERMISSION:-}" ]; then
+            echo "::error::Missing repository variable PLASMO_PUBLIC_ANALYSIS_API_HOST_PERMISSION"
+            missing=1
+          fi
+          if [ "$missing" -ne 0 ]; then
+            exit 1
+          fi
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: Extension/larp-check-ext/package-lock.json
+
+      - name: Install extension dependencies
+        run: npm ci
+
+      - name: Build and package Chrome MV3 and Firefox MV2
+        env:
+          PLASMO_PUBLIC_ANALYSIS_API_BASE_URL: ${{ vars.PLASMO_PUBLIC_ANALYSIS_API_BASE_URL }}
+          PLASMO_PUBLIC_ANALYSIS_API_HOST_PERMISSION: ${{ vars.PLASMO_PUBLIC_ANALYSIS_API_HOST_PERMISSION }}
+        run: |
+          set -euo pipefail
+          npm run build
+          npm run package
+          npm run package:firefox
+
+      - name: Stage archives, verify hygiene, and generate checksums
+        run: |
+          set -euo pipefail
+          rm -rf release-dist
+          mkdir -p release-dist
+          cp build/chrome-mv3-prod.zip release-dist/larp-check-ext-chrome-mv3.zip
+          cp build/firefox-mv2-prod.zip release-dist/larp-check-ext-firefox-mv2.zip
+
+          for archive in release-dist/*.zip; do
+            entries="$(unzip -Z1 "$archive")"
+            grep -qx "manifest.json" <<< "$entries" || {
+              echo "::error::Missing manifest.json at root of $archive"
+              exit 1
+            }
+            if grep -Eq '(^|/)\.env($|\.|/)|(^|/)node_modules/|\.map$' <<< "$entries"; then
+              echo "::error::Forbidden file detected in $archive"
+              exit 1
+            fi
+          done
+
+          (cd release-dist && sha256sum *.zip > SHA256SUMS.txt)
+
+      - name: Publish GitHub Release assets
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          EVENT_NAME: ${{ github.event_name }}
+          TARGET_SHA: ${{ github.sha }}
+          TAG_NAME: ${{ steps.meta.outputs.tag }}
+          IS_DRAFT: ${{ steps.meta.outputs.draft }}
+        run: |
+          set -euo pipefail
+          if existing_is_draft="$(gh release view "$TAG_NAME" --json isDraft --jq .isDraft 2>/dev/null)"; then
+            if [ "$IS_DRAFT" = "true" ] && [ "$existing_is_draft" = "false" ]; then
+              echo "::error::Refusing to overwrite published release $TAG_NAME during a draft workflow_dispatch run"
+              exit 1
+            fi
+            gh release upload "$TAG_NAME" \
+              release-dist/larp-check-ext-chrome-mv3.zip \
+              release-dist/larp-check-ext-firefox-mv2.zip \
+              release-dist/SHA256SUMS.txt \
+              --clobber
+          else
+            args=(--generate-notes --title "$TAG_NAME")
+            if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+              args+=(--target "$TARGET_SHA")
+            fi
+            if [ "$IS_DRAFT" = "true" ]; then
+              args+=(--draft)
+            fi
+            gh release create "$TAG_NAME" \
+              release-dist/larp-check-ext-chrome-mv3.zip \
+              release-dist/larp-check-ext-firefox-mv2.zip \
+              release-dist/SHA256SUMS.txt \
+              "${args[@]}"
+          fi
