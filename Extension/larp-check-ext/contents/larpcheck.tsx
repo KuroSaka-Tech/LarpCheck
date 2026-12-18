@@ -1,4 +1,21 @@
 
+import {
+  DEFAULT_FILTER_SETTINGS,
+  FILTER_SETTINGS_KEY,
+  getFilterSite,
+  normalizeFilterSettings
+} from "../settings"
+import type { FilterSettings } from "../settings"
+import {
+  ANALYZE_MESSAGE_TYPE,
+  isSupportedImageUrl
+} from "../analysis-api"
+import type {
+  AnalyzeMessageRequest,
+  AnalyzeMessageReply,
+  AnalyzeResponse
+} from "../analysis-api"
+
 export const config = {
   matches: ["http://*/*", "https://*/*"],
   all_frames: false
@@ -8,7 +25,7 @@ const PURPLE = "#7655E8"
 const HOST_ATTR = "data-larpcheck-host"
 const PAGE_HOST_ID = "larpcheck-page-widget"
 
-type Mode = "social" | "page"
+type Mode = "social" | "page" | "disabled"
 
 type Finding = {
   title: string
@@ -22,6 +39,16 @@ type AnalysisResult = {
   summary: string
   findings: Finding[]
   disclaimer: string
+  classification: {
+    aiGenerated: boolean
+    fake: boolean
+  }
+  heatmapBase64: string | null
+}
+
+type ImageEvidence = {
+  src: string
+  alt: string
 }
 
 const SHIELD = `
@@ -39,7 +66,8 @@ const BASE_CSS = `
 :host {
   all: initial;
   font-family: Inter, Arial, sans-serif;
-  color: #171923;
+  color: #000;
+  color-scheme: light;
 }
 
 * {
@@ -87,7 +115,7 @@ button {
   border-radius: 16px;
   padding: 18px;
   box-shadow: 0 14px 45px #1414282b;
-  color: #171923;
+  color: #000;
 }
 
 .lc-card[hidden] {
@@ -116,14 +144,14 @@ button {
 .lc-close {
   border: 0;
   background: transparent;
-  color: #777;
+  color: #111;
   font-size: 23px;
   cursor: pointer;
 }
 
 .lc-kicker {
-  font-size: 10px;
-  color: #999;
+  font-size: 11px;
+  color: #333;
   letter-spacing: .06em;
   font-weight: 700;
 }
@@ -157,7 +185,7 @@ button {
 .lc-summary {
   font-size: 13px;
   line-height: 1.55;
-  color: #555;
+  color: #222;
   margin: 12px 0 0;
 }
 
@@ -182,8 +210,8 @@ button {
 }
 
 .lc-score small {
-  font-size: 10px;
-  color: #999;
+  font-size: 11px;
+  color: #333;
 }
 
 .lc-score-title {
@@ -192,8 +220,8 @@ button {
 }
 
 .lc-muted {
-  font-size: 11px;
-  color: #888;
+  font-size: 12px;
+  color: #333;
   margin-top: 4px;
 }
 
@@ -206,6 +234,50 @@ button {
 .lc-section {
   font-size: 13px;
   font-weight: 750;
+}
+
+.lc-image-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+  margin-top: 10px;
+}
+
+.lc-image-item {
+  min-width: 0;
+}
+
+.lc-image-preview {
+  display: block;
+  width: 100%;
+  height: 68px;
+  border: 1px solid #e7e4ef;
+  border-radius: 8px;
+  background: #f7f7f7;
+  object-fit: cover;
+}
+
+.lc-image-caption {
+  overflow: hidden;
+  margin-top: 4px;
+  color: #333;
+  font-size: 11px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.lc-heatmap {
+  margin-top: 14px;
+}
+
+.lc-heatmap-preview {
+  display: block;
+  width: 100%;
+  max-height: 220px;
+  margin-top: 8px;
+  border: 1px solid #e7e4ef;
+  border-radius: 8px;
+  object-fit: contain;
 }
 
 .lc-finding {
@@ -223,8 +295,8 @@ button {
 }
 
 .lc-finding-detail {
-  font-size: 11px;
-  color: #777;
+  font-size: 12px;
+  color: #333;
   line-height: 1.45;
   margin-top: 4px;
 }
@@ -246,19 +318,24 @@ button {
   cursor: pointer;
 }
 
+.lc-primary:disabled {
+  cursor: progress;
+  opacity: .7;
+}
+
 .lc-secondary {
   border: 1px solid #e7e4ef;
   border-radius: 9px;
   background: #fff;
-  color: #555;
+  color: #111;
   padding: 9px 12px;
   font-size: 12px;
   cursor: pointer;
 }
 
 .lc-note {
-  font-size: 10px;
-  color: #999;
+  font-size: 11px;
+  color: #333;
   line-height: 1.45;
   margin-top: 12px;
 }
@@ -278,6 +355,47 @@ function isHost(hosts: string[]): boolean {
   )
 }
 
+function isSearchEngineResultsPage(): boolean {
+  const hostname = location.hostname.toLowerCase()
+  const pathname = location.pathname.toLowerCase()
+  const params = new URLSearchParams(location.search)
+
+  if (isHost(["search.brave.com"])) {
+    return params.has("q")
+  }
+
+  if (/^(?:www\.)?google\.[a-z.]+$/.test(hostname)) {
+    return pathname.startsWith("/search") && params.has("q")
+  }
+
+  if (isHost(["bing.com"])) {
+    return pathname.startsWith("/search") && params.has("q")
+  }
+
+  if (isHost(["duckduckgo.com"])) {
+    return (
+      (pathname === "/" ||
+        pathname.startsWith("/html") ||
+        pathname.startsWith("/lite")) &&
+      params.has("q")
+    )
+  }
+
+  if (isHost(["search.yahoo.com"])) {
+    return pathname.startsWith("/search") && params.has("p")
+  }
+
+  if (isHost(["ecosia.org"])) {
+    return pathname.startsWith("/search") && params.has("q")
+  }
+
+  if (isHost(["startpage.com"])) {
+    return pathname.startsWith("/sp/search") && params.has("query")
+  }
+
+  return false
+}
+
 function hasMountedIndicator(post: Element): boolean {
   return (
     Array.from(post.children).some((child) =>
@@ -288,6 +406,62 @@ function hasMountedIndicator(post: Element): boolean {
 }
 
 function getMode(): Mode {
+  if (
+    isSearchEngineResultsPage() ||
+    isHost([
+      "youtube.com",
+      "youtube-nocookie.com",
+      "youtu.be",
+      "chatgpt.com",
+      "chat.openai.com",
+      "github.com",
+      "whatsapp.com",
+      "meet.google.com",
+      "console.cloud.google.com",
+      "gemini.google.com",
+      "aistudio.google.com",
+      "claude.ai",
+      "console.anthropic.com",
+      "cursor.com",
+      "windsurf.com",
+      "codeium.com",
+      "replit.com",
+      "v0.dev",
+      "bolt.new",
+      "lovable.dev",
+      "devin.ai",
+      "sourcegraph.com",
+      "tabnine.com",
+      "copilot.microsoft.com",
+      "coderabbit.ai",
+      "vscode.dev",
+      "vercel.com",
+      "netlify.com",
+      "render.com",
+      "railway.com",
+      "fly.io",
+      "heroku.com",
+      "cloudflare.com",
+      "digitalocean.com",
+      "aws.amazon.com",
+      "azure.com",
+      "gitlab.com",
+      "bitbucket.org",
+      "namecheap.com",
+      "godaddy.com",
+      "porkbun.com",
+      "dynadot.com",
+      "hover.com",
+      "squarespace.com",
+      "hostinger.com",
+      "bluehost.com",
+      "hostgator.com",
+      "ionos.com"
+    ])
+  ) {
+    return "disabled"
+  }
+
   // X / Twitter
   if (isHost(["x.com", "twitter.com"])) {
     return "social"
@@ -470,40 +644,459 @@ function extractText(
     .slice(0, maxChars)
 }
 
-// ============================================
-// TEMPORARY DEMO ANALYSIS
-// ============================================
+function isPostMediaImage(image: HTMLImageElement): boolean {
+  if (image.closest(`[${HOST_ATTR}]`)) return false
 
-// Replace this function with your teammate's API integration.
-// This function DOES NOT detect fake content.
+  const rect = image.getBoundingClientRect()
+  const width = rect.width || image.naturalWidth
+  const height = rect.height || image.naturalHeight
 
-function analyzeWithDemo(text: string): AnalysisResult {
-  const wordCount = text
-    .split(/\s+/)
-    .filter(Boolean).length
+  return width >= 120 && height >= 120
+}
+
+function getPostImages(post: Element): ImageEvidence[] {
+  const seen = new Set<string>()
+
+  return Array.from(post.querySelectorAll("img"))
+    .filter(isPostMediaImage)
+    .map((image) => ({
+      src: image.currentSrc || image.src,
+      alt: image.alt.trim()
+    }))
+    .filter((image) => {
+      if (!image.src || seen.has(image.src)) return false
+      seen.add(image.src)
+      return true
+    })
+}
+
+function highlightPostImages(images: ImageEvidence[], post: Element) {
+  const imageElements = Array.from(post.querySelectorAll("img"))
+    .filter(isPostMediaImage)
+
+  if (images.length > 0) {
+    let style = document.getElementById("larpcheck-image-highlight-style")
+
+    if (!style) {
+      style = document.createElement("style")
+      style.id = "larpcheck-image-highlight-style"
+      style.textContent = `
+        [data-larpcheck-image-highlight="true"] {
+          outline: 3px solid ${PURPLE} !important;
+          outline-offset: 2px !important;
+        }
+      `
+      document.documentElement.appendChild(style)
+    }
+
+    imageElements.forEach((image) =>
+      image.setAttribute("data-larpcheck-image-highlight", "true")
+    )
+  }
+}
+
+function renderImageEvidence(
+  card: HTMLElement,
+  images: ImageEvidence[]
+) {
+  const section =
+    card.querySelector<HTMLElement>(".lc-image-evidence")!
+  const count =
+    card.querySelector<HTMLElement>(".lc-image-count")!
+  const grid =
+    card.querySelector<HTMLElement>(".lc-image-grid")!
+  const more =
+    card.querySelector<HTMLElement>(".lc-image-more")!
+
+  section.hidden = images.length === 0
+  count.textContent =
+    `${images.length} image${images.length === 1 ? "" : "s"} detected. ` +
+    "Highlights mark media for review; they are not a fake-content verdict."
+  grid.replaceChildren()
+
+  images.slice(0, 4).forEach((image, index) => {
+    const item = document.createElement("div")
+    item.className = "lc-image-item"
+
+    const preview = document.createElement("img")
+    preview.className = "lc-image-preview"
+    preview.src = image.src
+    preview.alt = image.alt || `Post image ${index + 1}`
+    preview.loading = "lazy"
+
+    const caption = document.createElement("div")
+    caption.className = "lc-image-caption"
+    caption.textContent = image.alt || `Image ${index + 1}`
+
+    item.append(preview, caption)
+    grid.appendChild(item)
+  })
+
+  more.textContent =
+    images.length > 4
+      ? `And ${images.length - 4} more image${images.length === 5 ? "" : "s"}.`
+      : ""
+}
+
+const MAX_IMAGES_PER_ANALYSIS = 4
+const SHORT_CAPTION_FLAG =
+  "Short caption (<20 words): AI-text signal excluded from overall score (low confidence)"
+
+async function requestAnalysis(
+  text: string,
+  imageUrl?: string
+): Promise<AnalyzeResponse> {
+  const chromeApi = (globalThis as unknown as {
+    chrome: {
+      runtime: {
+        sendMessage: <Request, Reply>(message: Request) => Promise<Reply>
+      }
+    }
+  }).chrome
+
+  const reply = await chromeApi.runtime.sendMessage<
+    AnalyzeMessageRequest,
+    AnalyzeMessageReply
+  >({
+    type: ANALYZE_MESSAGE_TYPE,
+    text,
+    imageUrl
+  })
+
+  if (reply.ok === false) {
+    throw new Error(reply.error)
+  }
+
+  return reply.response
+}
+
+async function analyzeContent(
+  text: string,
+  images: ImageEvidence[]
+): Promise<{ responses: AnalyzeResponse[]; skippedImages: number }> {
+  const supportedImages = images.filter((image) =>
+    isSupportedImageUrl(image.src)
+  )
+  const selectedImages = supportedImages.slice(0, MAX_IMAGES_PER_ANALYSIS)
+  const skippedImages = images.length - selectedImages.length
+
+  if (selectedImages.length === 0) {
+    if (!text.trim()) {
+      throw new Error(
+        "No readable text or supported image was found for analysis."
+      )
+    }
+
+    return {
+      responses: [await requestAnalysis(text)],
+      skippedImages
+    }
+  }
+
+  const responses: AnalyzeResponse[] = []
+
+  for (const [index, image] of selectedImages.entries()) {
+    if (index > 0) {
+      await new Promise((resolve) => window.setTimeout(resolve, 900))
+    }
+
+    responses.push(await requestAnalysis(text, image.src))
+  }
 
   return {
-    verdict: "Analysis API not connected",
-    score: null,
-
-    summary: `The page content was collected (${wordCount.toLocaleString()} words). Connect the LarpCheck analysis API to receive a real authenticity assessment.`,
-
-    findings: [
-      {
-        title: "Content captured",
-        detail: "The frontend successfully extracted readable page content for analysis.",
-        severity: "low"
-      },
-      {
-        title: "Awaiting model response",
-        detail: "No authenticity, misinformation or deepfake verdict has been generated yet.",
-        severity: "medium"
-      }
-    ],
-
-    disclaimer:
-      "Frontend integration preview only. This is not a real fact-check or authenticity verdict."
+    responses,
+    skippedImages
   }
+}
+
+function getAnalysisResult(
+  responses: AnalyzeResponse[],
+  skippedImages: number
+): AnalysisResult {
+  const primary = responses.reduce((worst, response) =>
+    response.authenticity_score < worst.authenticity_score
+      ? response
+      : worst
+  )
+
+  const textProbabilities = responses
+    .map((response) => response.breakdown.text_misinfo_prob)
+    .filter((probability): probability is number => probability !== null)
+  const visualProbabilities = responses
+    .map((response) => response.breakdown.visual_deepfake_prob)
+    .filter((probability): probability is number => probability !== null)
+  const mismatchProbabilities = responses
+    .map((response) => response.breakdown.image_text_mismatch)
+    .filter((probability): probability is number => probability !== null)
+  const flags = Array.from(new Set(responses.flatMap((response) => response.flags)))
+  const maxOf = (values: number[]) =>
+    values.length > 0 ? Math.max(...values) : null
+  const textProbability = maxOf(textProbabilities)
+  const visualProbability = maxOf(visualProbabilities)
+  const mismatchProbability = maxOf(mismatchProbabilities)
+  const shortCaptionExcluded = responses.some((response) =>
+    response.flags.includes(SHORT_CAPTION_FLAG)
+  )
+
+  const findings: Finding[] = []
+
+  if (textProbability !== null) {
+    findings.push({
+      title: "AI-generated text probability",
+      detail: `${Math.round(textProbability * 100)}%${
+        shortCaptionExcluded
+          ? " (a short-caption signal may be excluded from the overall score)"
+          : ""
+      }`,
+      severity:
+        textProbability >= 0.65 && !shortCaptionExcluded ? "high" : "low"
+    })
+  }
+
+  if (visualProbability !== null) {
+    findings.push({
+      title: "Visual manipulation probability",
+      detail: `${Math.round(visualProbability * 100)}%`,
+      severity: visualProbability >= 0.65 ? "high" : "low"
+    })
+  }
+
+  if (mismatchProbability !== null) {
+    findings.push({
+      title: "Image and text mismatch",
+      detail: `${Math.round(mismatchProbability * 100)}%`,
+      severity:
+        mismatchProbability >= 0.7
+          ? "high"
+          : mismatchProbability >= 0.6
+            ? "medium"
+            : "low"
+    })
+  }
+
+  flags.forEach((flag) => {
+    const lowerFlag = flag.toLowerCase()
+    const severity: Finding["severity"] = lowerFlag.startsWith("provenance")
+      ? "medium"
+      : lowerFlag.includes("short caption")
+        ? "low"
+        : lowerFlag.includes("out-of-context") ||
+            lowerFlag.includes("synthetic generation") ||
+            lowerFlag.includes("high probability")
+          ? "high"
+          : "medium"
+
+    findings.push({
+      title: "Model flag",
+      detail: flag,
+      severity
+    })
+  })
+
+  const provenanceReports = responses
+    .map((response) => response.provenance)
+    .filter((provenance) => provenance !== null)
+  const provenanceDetails = Array.from(
+    new Map(
+      provenanceReports
+        .filter((provenance) => provenance.status !== "none")
+        .map((provenance) => [
+          `${provenance.detail}:${provenance.signature_verified}`,
+          {
+            detail: `${provenance.detail} Signature verified: ${
+              provenance.signature_verified ? "yes" : "no"
+            }.`,
+            verified: provenance.signature_verified
+          }
+        ])
+    ).values()
+  )
+
+  provenanceDetails.forEach(({ detail, verified }) => {
+    findings.push({
+      title: verified
+        ? "Verified provenance metadata"
+        : "Unverified provenance metadata",
+      detail,
+      severity: verified ? "low" : "medium"
+    })
+  })
+
+  if (skippedImages > 0) {
+    findings.push({
+      title: "Some images were not analyzed",
+      detail: `${skippedImages} image${skippedImages === 1 ? " was" : "s were"} not submitted because the host is unsupported or the per-post request limit was reached.`,
+      severity: "medium"
+    })
+  }
+
+  if (findings.length === 0) {
+    findings.push({
+      title: "No warning signals returned",
+      detail: "The analysis models did not return any warning flags for this content.",
+      severity: "low"
+    })
+  }
+
+  const aiGenerated = responses.some((response) => {
+    const shortCaptionOnly = response.flags.includes(SHORT_CAPTION_FLAG)
+    const aiText =
+      !shortCaptionOnly &&
+      response.breakdown.text_misinfo_prob !== null &&
+      response.breakdown.text_misinfo_prob >= 0.65
+    const aiMedia = response.flags.some((flag) =>
+      flag.toLowerCase().includes("synthetic generation")
+    )
+
+    return aiText || aiMedia
+  })
+  const fake = responses.some((response) =>
+    response.overall_verdict === "Likely Manipulated" ||
+    (response.breakdown.image_text_mismatch !== null &&
+      response.breakdown.image_text_mismatch >= 0.7) ||
+    response.flags.some((flag) =>
+      flag.toLowerCase().includes("out-of-context media") ||
+      flag.toLowerCase().includes("synthetic generation")
+    )
+  )
+
+  const analysisSummary = responses.length === 1
+    ? `LarpWare returned ${primary.overall_verdict.toLowerCase()} with an authenticity score of ${primary.authenticity_score}/100.`
+    : `LarpWare analyzed ${responses.length} media items; the lowest authenticity score was ${primary.authenticity_score}/100 (${primary.overall_verdict.toLowerCase()}).`
+
+  return {
+    verdict: primary.overall_verdict,
+    score: primary.authenticity_score,
+    summary: analysisSummary,
+    findings,
+    disclaimer:
+      "AI scores are model estimates, not definitive proof. Provenance markers are unverified unless the signature is verified.",
+    classification: { aiGenerated, fake },
+    heatmapBase64: primary.heatmap_base64
+  }
+}
+
+let filterSettings: FilterSettings = DEFAULT_FILTER_SETTINGS
+
+function ensurePostFilterStyles() {
+  if (document.getElementById("larpcheck-post-filter-style")) return
+
+  const style = document.createElement("style")
+  style.id = "larpcheck-post-filter-style"
+  style.textContent = `
+    [data-larpcheck-filter="block"] {
+      display: none !important;
+    }
+
+    [data-larpcheck-filter="blur"] > :not([${HOST_ATTR}]) {
+      filter: blur(8px) !important;
+    }
+
+    [data-larpcheck-filter="blur-root"] {
+      filter: blur(8px) !important;
+    }
+  `
+  document.documentElement.appendChild(style)
+}
+
+function updatePostFilter(post: Element) {
+  const site = getFilterSite(location.hostname)
+  const classifications =
+    post.getAttribute("data-larpcheck-classification")?.split(" ") || []
+  const shouldFilter =
+    classifications.includes("ai") || classifications.includes("fake")
+
+  if (
+    !shouldFilter ||
+    !site ||
+    !filterSettings.sites[site] ||
+    filterSettings.mode === "off"
+  ) {
+    post.removeAttribute("data-larpcheck-filter")
+    return
+  }
+
+  ensurePostFilterStyles()
+  const filterMode =
+    filterSettings.mode === "blur" && site !== "x"
+      ? "blur-root"
+      : filterSettings.mode
+  post.setAttribute("data-larpcheck-filter", filterMode)
+}
+
+function applyClassification(
+  post: Element,
+  classification: AnalysisResult["classification"]
+) {
+  if (!classification) return
+
+  const labels = [
+    classification.aiGenerated ? "ai" : "",
+    classification.fake ? "fake" : ""
+  ].filter(Boolean)
+
+  if (labels.length === 0) {
+    post.removeAttribute("data-larpcheck-classification")
+  } else {
+    post.setAttribute("data-larpcheck-classification", labels.join(" "))
+  }
+
+  updatePostFilter(post)
+}
+
+function refreshClassifiedPosts() {
+  document
+    .querySelectorAll("[data-larpcheck-classification]")
+    .forEach(updatePostFilter)
+}
+
+function loadFilterSettings() {
+  const chromeApi = (globalThis as unknown as {
+    chrome: {
+      storage: {
+        local: {
+          get: (
+            key: string,
+            callback: (stored: Record<string, unknown>) => void
+          ) => void
+        }
+        onChanged: {
+          addListener: (
+            callback: (
+              changes: Record<string, { newValue?: unknown }>,
+              areaName: string
+            ) => void
+          ) => void
+        }
+      }
+      runtime: {
+        lastError?: { message?: string }
+      }
+    }
+  }).chrome
+
+  chromeApi.storage.local.get(FILTER_SETTINGS_KEY, (stored) => {
+    const storageError = chromeApi.runtime.lastError
+
+    if (storageError) {
+      console.error(
+        "[LarpCheck] Could not load filter preferences:",
+        storageError.message
+      )
+      return
+    }
+
+    filterSettings = normalizeFilterSettings(stored[FILTER_SETTINGS_KEY])
+    refreshClassifiedPosts()
+  })
+
+  chromeApi.storage.onChanged.addListener((changes, areaName) => {
+    const changedSettings = changes[FILTER_SETTINGS_KEY]
+    if (areaName !== "local" || !changedSettings) return
+
+    filterSettings = normalizeFilterSettings(changedSettings.newValue)
+    refreshClassifiedPosts()
+  })
 }
 
 // ============================================
@@ -592,6 +1185,81 @@ function renderResult(
   card.querySelector<HTMLElement>(
     ".lc-note"
   )!.textContent = result.disclaimer
+
+  const heatmapSection =
+    card.querySelector<HTMLElement>(".lc-heatmap")
+  const heatmapImage =
+    card.querySelector<HTMLImageElement>(".lc-heatmap-preview")
+
+  if (heatmapSection && heatmapImage && result.heatmapBase64) {
+    const dataUrlMatch = result.heatmapBase64.match(
+      /^data:image\/(?:jpeg|png|webp);base64,([A-Za-z0-9+/=\s]+)$/i
+    )
+    const isRawBase64 = /^[A-Za-z0-9+/=\s]+$/.test(result.heatmapBase64)
+
+    if (dataUrlMatch || isRawBase64) {
+      heatmapImage.src = dataUrlMatch
+        ? result.heatmapBase64
+        : `data:image/jpeg;base64,${result.heatmapBase64}`
+      heatmapSection.hidden = false
+    } else {
+      heatmapImage.removeAttribute("src")
+      heatmapSection.hidden = true
+    }
+  } else if (heatmapSection && heatmapImage) {
+    heatmapImage.removeAttribute("src")
+    heatmapSection.hidden = true
+  }
+}
+
+function renderAnalysisLoading(card: HTMLElement, message: string) {
+  const status = card.querySelector<HTMLElement>(".lc-status")!
+  status.textContent = "Analyzing…"
+  status.className = "lc-status"
+  card.querySelector<HTMLElement>(".lc-summary")!.textContent = message
+  card.querySelector<HTMLElement>(".lc-findings")!.textContent =
+    "Waiting for the LarpWare response…"
+
+  const heatmapSection =
+    card.querySelector<HTMLElement>(".lc-heatmap")
+  const heatmapImage =
+    card.querySelector<HTMLImageElement>(".lc-heatmap-preview")
+  if (heatmapSection && heatmapImage) {
+    heatmapImage.removeAttribute("src")
+    heatmapSection.hidden = true
+  }
+}
+
+function renderAnalysisError(card: HTMLElement, message: string) {
+  const status = card.querySelector<HTMLElement>(".lc-status")!
+  status.textContent = "Analysis failed"
+  status.className = "lc-status high"
+  card.querySelector<HTMLElement>(".lc-score-row")!.innerHTML = `
+    <div class="lc-score" style="font-size:14px">—</div>
+    <div>
+      <div class="lc-score-title">No score available</div>
+      <div class="lc-muted">Analysis did not complete</div>
+    </div>
+  `
+  card.querySelector<HTMLElement>(".lc-summary")!.textContent =
+    "LarpWare could not analyze this content."
+  card.querySelector<HTMLElement>(".lc-findings")!.innerHTML = `
+    <div class="lc-finding">
+      <div class="lc-finding-title">Request error</div>
+      <div class="lc-finding-detail">${escapeHtml(message)}</div>
+    </div>
+  `
+  card.querySelector<HTMLElement>(".lc-note")!.textContent =
+    "Check that the local LarpWare API is running, then try again."
+
+  const heatmapSection =
+    card.querySelector<HTMLElement>(".lc-heatmap")
+  const heatmapImage =
+    card.querySelector<HTMLImageElement>(".lc-heatmap-preview")
+  if (heatmapSection && heatmapImage) {
+    heatmapImage.removeAttribute("src")
+    heatmapSection.hidden = true
+  }
 }
 
 // ============================================
@@ -682,6 +1350,14 @@ function createAnalysisCard(title: string) {
           Run an analysis to inspect this content.
         </p>
 
+        <div class="lc-image-evidence" hidden>
+          <div class="lc-divider"></div>
+          <div class="lc-section">Images in this post</div>
+          <div class="lc-muted lc-image-count"></div>
+          <div class="lc-image-grid"></div>
+          <div class="lc-muted lc-image-more"></div>
+        </div>
+
         <div class="lc-divider"></div>
 
         <div class="lc-section">
@@ -694,6 +1370,14 @@ function createAnalysisCard(title: string) {
           </div>
         </div>
 
+        <div class="lc-heatmap" hidden>
+          <div class="lc-section">Visual analysis heatmap</div>
+          <img
+            class="lc-heatmap-preview"
+            alt="Visual analysis heatmap"
+          />
+        </div>
+
         <div class="lc-actions">
           <button class="lc-primary lc-analyze">
             Analyze content
@@ -701,7 +1385,7 @@ function createAnalysisCard(title: string) {
         </div>
 
         <p class="lc-note">
-          Analysis will be provided by the LarpCheck AI service when connected.
+          Post text and supported images are sent to the local LarpWare service when you analyze.
         </p>
 
       </section>
@@ -720,6 +1404,13 @@ function createAnalysisCard(title: string) {
   const open = () => {
     card.hidden = false
     host.style.zIndex = "2147483646"
+    window.requestAnimationFrame(() => {
+      card.scrollIntoView({
+        behavior: "smooth",
+        block: "center",
+        inline: "nearest"
+      })
+    })
   }
 
   const close = () => {
@@ -777,8 +1468,21 @@ function mountSocialPost(post: Element) {
       ".lc-analyze"
     )!
 
-  analyzeButton.addEventListener("click", (event) => {
-    event.stopPropagation()
+  const updatePostImages = () => {
+    const images = getPostImages(post)
+    highlightPostImages(images, post)
+    renderImageEvidence(ui.card, images)
+  }
+
+  updatePostImages()
+  post.addEventListener("load", (event) => {
+    if (event.target instanceof HTMLImageElement) {
+      updatePostImages()
+    }
+  }, true)
+
+  const runAnalysis = async () => {
+    const originalLabel = analyzeButton.textContent || "Analyze content"
     let content = ""
 
     if (isQuora) {
@@ -787,20 +1491,49 @@ function mountSocialPost(post: Element) {
       content = extractText(post, 12000)
     }
 
-    if (!content.trim()) {
-      console.warn(
-        "[LarpCheck] No post content found."
+    const images = getPostImages(post)
+    const imageDescriptions = images
+      .map((image, index) =>
+        image.alt ? `Image ${index + 1}: ${image.alt}` : ""
       )
+      .filter(Boolean)
+      .join(" ")
+
+    if (imageDescriptions) {
+      content = `${content} ${imageDescriptions}`.trim()
+    }
+
+    if (!content.trim() && images.length === 0) {
+      renderAnalysisError(ui.card, "No readable post text or image was found.")
+      ui.open()
       return
     }
 
-    // Temporary frontend demo.
-    // Replace with your teammate's API integration.
-    const result = analyzeWithDemo(content)
-
-    renderResult(ui.card, result)
-
+    analyzeButton.disabled = true
+    analyzeButton.textContent = "Analyzing…"
+    renderAnalysisLoading(ui.card, "Sending post text and supported images to LarpWare.")
     ui.open()
+
+    try {
+      const { responses, skippedImages } = await analyzeContent(content, images)
+      const result = getAnalysisResult(responses, skippedImages)
+
+      renderResult(ui.card, result)
+      updatePostImages()
+      applyClassification(post, result.classification)
+    } catch (error) {
+      const detail = error instanceof Error ? error.message : String(error)
+      console.error("[LarpCheck] Post analysis failed:", detail)
+      renderAnalysisError(ui.card, detail)
+    } finally {
+      analyzeButton.disabled = false
+      analyzeButton.textContent = originalLabel
+    }
+  }
+
+  analyzeButton.addEventListener("click", (event) => {
+    event.stopPropagation()
+    void runAnalysis()
   })
 
   if (isX) {
@@ -938,6 +1671,14 @@ function createPageWidget() {
           Analyze the current article, README, documentation page or forum discussion as one document.
         </p>
 
+        <div class="lc-image-evidence" hidden>
+          <div class="lc-divider"></div>
+          <div class="lc-section">Images in this page</div>
+          <div class="lc-muted lc-image-count"></div>
+          <div class="lc-image-grid"></div>
+          <div class="lc-muted lc-image-more"></div>
+        </div>
+
         <div class="lc-divider"></div>
 
         <div class="lc-section">
@@ -950,6 +1691,14 @@ function createPageWidget() {
           </div>
         </div>
 
+        <div class="lc-heatmap" hidden>
+          <div class="lc-section">Visual analysis heatmap</div>
+          <img
+            class="lc-heatmap-preview"
+            alt="Visual analysis heatmap"
+          />
+        </div>
+
         <div class="lc-actions">
           <button class="lc-primary lc-analyze">
             Analyze entire page
@@ -957,7 +1706,7 @@ function createPageWidget() {
         </div>
 
         <p class="lc-note">
-          The frontend preview does not determine whether claims are true or false. A connected analysis service is required.
+          Page text and supported images are sent to the local LarpWare service when you analyze.
         </p>
 
       </section>
@@ -987,14 +1736,50 @@ function createPageWidget() {
     panel.hidden = true
   })
 
-  analyze.addEventListener("click", () => {
+  const runAnalysis = async () => {
+    const originalLabel = analyze.textContent || "Analyze entire page"
     const root = getDocumentRoot()
+    const images = getPostImages(root)
+    const text = extractText(root)
+    const imageDescriptions = images
+      .map((image, index) =>
+        image.alt ? `Image ${index + 1}: ${image.alt}` : ""
+      )
+      .filter(Boolean)
+      .join(" ")
+    const content = `${text} ${imageDescriptions}`.trim()
 
-    const content = extractText(root)
+    highlightPostImages(images, root)
+    renderImageEvidence(card, images)
 
-    const result = analyzeWithDemo(content)
+    if (!content && images.length === 0) {
+      renderAnalysisError(card, "No readable page text or supported image was found.")
+      return
+    }
 
-    renderResult(card, result)
+    analyze.disabled = true
+    analyze.textContent = "Analyzing…"
+    renderAnalysisLoading(card, "Sending page text and supported images to LarpWare.")
+
+    try {
+      const { responses, skippedImages } = await analyzeContent(content, images)
+      const result = getAnalysisResult(responses, skippedImages)
+
+      renderResult(card, result)
+      applyClassification(root, result.classification)
+    } catch (error) {
+      const detail = error instanceof Error ? error.message : String(error)
+      console.error("[LarpCheck] Page analysis failed:", detail)
+      renderAnalysisError(card, detail)
+    } finally {
+      analyze.disabled = false
+      analyze.textContent = originalLabel
+    }
+  }
+
+  analyze.addEventListener("click", (event) => {
+    event.stopPropagation()
+    void runAnalysis()
   })
 
   document.documentElement.appendChild(host)
@@ -1023,6 +1808,12 @@ function scheduleScan() {
 
 function scan() {
   const mode = getMode()
+
+  if (mode === "disabled") {
+    document.getElementById(PAGE_HOST_ID)?.remove()
+    document.querySelectorAll(`[${HOST_ATTR}]`).forEach((host) => host.remove())
+    return
+  }
 
   if (mode === "page") {
     createPageWidget()
@@ -1057,6 +1848,7 @@ function scan() {
 // INITIALIZATION
 // ============================================
 
+loadFilterSettings()
 scan()
 
 const observer = new MutationObserver((mutations) => {
@@ -1082,6 +1874,7 @@ let currentUrl = location.href
 window.setInterval(() => {
   if (location.href !== currentUrl) {
     currentUrl = location.href
+    document.getElementById(PAGE_HOST_ID)?.remove()
     scheduleScan()
   }
 }, 700)

@@ -29,8 +29,12 @@
   }
 },
   "manifest": {
+    "permissions": [
+      "storage"
+    ],
     "host_permissions": [
-      "https://*/*"
+      "https://*/*",
+      "$PLASMO_PUBLIC_ANALYSIS_API_HOST_PERMISSION"
     ]
   }
 }
