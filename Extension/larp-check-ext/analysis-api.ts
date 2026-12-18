@@ -15,26 +15,41 @@ export function getAnalysisApiBaseUrl(): string {
     )
   }
 
+  let normalizedUrl = configuredUrl
   let url: URL
   try {
-    url = new URL(configuredUrl)
+    while (
+      normalizedUrl.endsWith("?") ||
+      normalizedUrl.endsWith("#")
+    ) {
+      const currentUrl = new URL(normalizedUrl)
+      if (currentUrl.search || currentUrl.hash) break
+      normalizedUrl = normalizedUrl.slice(0, -1)
+    }
+
+    url = new URL(normalizedUrl)
   } catch {
     throw new Error("PLASMO_PUBLIC_ANALYSIS_API_BASE_URL must be a valid URL.")
   }
+
+  const isLoopbackHost = ["localhost", "127.0.0.1", "[::1]"].includes(
+    url.hostname.toLowerCase()
+  )
 
   if (
     (url.protocol !== "http:" && url.protocol !== "https:") ||
     url.username ||
     url.password ||
     url.search ||
-    url.hash
+    url.hash ||
+    (url.protocol === "http:" && !isLoopbackHost)
   ) {
     throw new Error(
-      "PLASMO_PUBLIC_ANALYSIS_API_BASE_URL must be an HTTP(S) base URL without credentials, query, or fragment."
+      "PLASMO_PUBLIC_ANALYSIS_API_BASE_URL must be HTTPS, or HTTP on localhost/127.0.0.1/[::1], without credentials, query, or fragment."
     )
   }
 
-  return configuredUrl.replace(/\/+$/, "")
+  return normalizedUrl.replace(/\/+$/, "")
 }
 
 export type MediaType = "text" | "image" | "video" | "multimodal"

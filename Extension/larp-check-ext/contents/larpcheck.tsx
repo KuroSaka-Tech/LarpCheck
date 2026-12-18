@@ -24,6 +24,7 @@ export const config = {
 const PURPLE = "#7655E8"
 const HOST_ATTR = "data-larpcheck-host"
 const PAGE_HOST_ID = "larpcheck-page-widget"
+const POST_FILTER_ATTR = "data-larpcheck-filter"
 
 type Mode = "social" | "page" | "disabled"
 
@@ -44,6 +45,11 @@ type AnalysisResult = {
     fake: boolean
   }
   heatmapBase64: string | null
+}
+
+type PostAnalysisState = {
+  classification: AnalysisResult["classification"] | null
+  fingerprint: string | null
 }
 
 type ImageEvidence = {
@@ -670,6 +676,56 @@ function getPostImages(post: Element): ImageEvidence[] {
     })
 }
 
+function getAnalysisInput(post: Element, isQuora = false) {
+    let content = isQuora
+      ? getQuoraPostText(post)
+      : extractText(post, 12000)
+    const images = getPostImages(post)
+    const imageDescriptions = images
+      .map((image, index) =>
+        image.alt ? `Image ${index + 1}: ${image.alt}` : ""
+      )
+      .filter(Boolean)
+      .join(" ")
+
+    if (imageDescriptions) {
+      content = `${content} ${imageDescriptions}`.trim()
+    }
+
+    return { content, images }
+}
+
+function getContentFingerprint(
+    content: string,
+    images: ImageEvidence[]
+): string {
+    return JSON.stringify([
+      content,
+      images.map(({ src, alt }) => [src, alt])
+    ])
+}
+
+function getPostFingerprint(post: Element, isQuora = false): string {
+    const { content, images } = getAnalysisInput(post, isQuora)
+    return getContentFingerprint(content, images)
+}
+
+function getPageAnalysisInput(root: Element) {
+    const images = getPostImages(root)
+    const text = extractText(root)
+    const imageDescriptions = images
+      .map((image, index) =>
+        image.alt ? `Image ${index + 1}: ${image.alt}` : ""
+      )
+      .filter(Boolean)
+      .join(" ")
+
+    return {
+      content: `${text} ${imageDescriptions}`.trim(),
+      images
+    }
+}
+
 function highlightPostImages(images: ImageEvidence[], post: Element) {
   const imageElements = Array.from(post.querySelectorAll("img"))
     .filter(isPostMediaImage)
@@ -977,34 +1033,70 @@ function getAnalysisResult(
 }
 
 let filterSettings: FilterSettings = DEFAULT_FILTER_SETTINGS
+const postAnalysisStates = new Map<Element, PostAnalysisState>()
+const analysisSequences = new WeakMap<Element, number>()
+const activeAnalysisSequences = new WeakMap<Element, number>()
+let postFilterStyle: HTMLStyleElement | null = null
+let navigationSequence = 0
+
+function nextAnalysisSequence(node: Element): number {
+  const sequence = (analysisSequences.get(node) || 0) + 1
+  analysisSequences.set(node, sequence)
+  return sequence
+}
+
+function isCurrentAnalysis(
+  node: Element,
+  sequence: number,
+  requestUrl: string,
+  requestNavigationSequence: number,
+  fingerprint: string,
+  currentFingerprint: () => string
+): boolean {
+  return (
+    node.isConnected &&
+    location.href === requestUrl &&
+    navigationSequence === requestNavigationSequence &&
+    analysisSequences.get(node) === sequence &&
+    currentFingerprint() === fingerprint
+  )
+}
+
+function getPostAnalysisState(post: Element): PostAnalysisState {
+  let state = postAnalysisStates.get(post)
+  if (!state) {
+    state = { classification: null, fingerprint: null }
+    postAnalysisStates.set(post, state)
+  }
+  return state
+}
 
 function ensurePostFilterStyles() {
-  if (document.getElementById("larpcheck-post-filter-style")) return
+  if (postFilterStyle?.isConnected) return
 
   const style = document.createElement("style")
-  style.id = "larpcheck-post-filter-style"
   style.textContent = `
-    [data-larpcheck-filter="block"] {
+    [${POST_FILTER_ATTR}="block"] {
       display: none !important;
     }
 
-    [data-larpcheck-filter="blur"] > :not([${HOST_ATTR}]) {
+    [${POST_FILTER_ATTR}="blur"] > :not([${HOST_ATTR}]) {
       filter: blur(8px) !important;
     }
 
-    [data-larpcheck-filter="blur-root"] {
+    [${POST_FILTER_ATTR}="blur-root"] {
       filter: blur(8px) !important;
     }
   `
   document.documentElement.appendChild(style)
+  postFilterStyle = style
 }
 
 function updatePostFilter(post: Element) {
   const site = getFilterSite(location.hostname)
-  const classifications =
-    post.getAttribute("data-larpcheck-classification")?.split(" ") || []
+  const classification = postAnalysisStates.get(post)?.classification
   const shouldFilter =
-    classifications.includes("ai") || classifications.includes("fake")
+    classification?.aiGenerated || classification?.fake
 
   if (
     !shouldFilter ||
@@ -1012,7 +1104,7 @@ function updatePostFilter(post: Element) {
     !filterSettings.sites[site] ||
     filterSettings.mode === "off"
   ) {
-    post.removeAttribute("data-larpcheck-filter")
+    post.removeAttribute(POST_FILTER_ATTR)
     return
   }
 
@@ -1021,33 +1113,117 @@ function updatePostFilter(post: Element) {
     filterSettings.mode === "blur" && site !== "x"
       ? "blur-root"
       : filterSettings.mode
-  post.setAttribute("data-larpcheck-filter", filterMode)
+  post.setAttribute(POST_FILTER_ATTR, filterMode)
 }
 
 function applyClassification(
   post: Element,
-  classification: AnalysisResult["classification"]
+  classification: AnalysisResult["classification"],
+  fingerprint: string
 ) {
-  if (!classification) return
-
-  const labels = [
-    classification.aiGenerated ? "ai" : "",
-    classification.fake ? "fake" : ""
-  ].filter(Boolean)
-
-  if (labels.length === 0) {
-    post.removeAttribute("data-larpcheck-classification")
-  } else {
-    post.setAttribute("data-larpcheck-classification", labels.join(" "))
-  }
-
+  const state = getPostAnalysisState(post)
+  state.classification = classification
+  state.fingerprint = fingerprint
   updatePostFilter(post)
 }
 
+function clearPostClassification(post: Element) {
+  const state = postAnalysisStates.get(post)
+  if (state) {
+    state.classification = null
+    state.fingerprint = null
+  }
+  post.removeAttribute(POST_FILTER_ATTR)
+}
+
 function refreshClassifiedPosts() {
-  document
-    .querySelectorAll("[data-larpcheck-classification]")
-    .forEach(updatePostFilter)
+  const filteringEnabled =
+    filterSettings.mode !== "off" &&
+    Object.values(filterSettings.sites).some(Boolean)
+
+  if (!filteringEnabled) {
+    postFilterStyle?.remove()
+    postFilterStyle = null
+    for (const post of postAnalysisStates.keys()) {
+      post.removeAttribute(POST_FILTER_ATTR)
+    }
+    return
+  }
+
+  ensurePostFilterStyles()
+  for (const [post, state] of postAnalysisStates) {
+    if (!post.isConnected) {
+      nextAnalysisSequence(post)
+      clearPostClassification(post)
+      postAnalysisStates.delete(post)
+      continue
+    }
+
+    if (
+      state.classification &&
+      state.fingerprint !== getPostFingerprint(post, isHost(["quora.com"]))
+    ) {
+      clearPostClassification(post)
+      continue
+    }
+
+    updatePostFilter(post)
+  }
+}
+
+function clearAllPostClassifications() {
+  for (const post of postAnalysisStates.keys()) {
+    nextAnalysisSequence(post)
+    clearPostClassification(post)
+  }
+  postAnalysisStates.clear()
+}
+
+function refreshPostStatesForMutations(mutations: MutationRecord[]) {
+  const removedPosts = new Set<Element>()
+  const changedPosts = new Set<Element>()
+
+  for (const mutation of mutations) {
+    for (const removedNode of Array.from(mutation.removedNodes)) {
+      for (const post of postAnalysisStates.keys()) {
+        if (
+          removedNode === post ||
+          (removedNode instanceof Element && removedNode.contains(post))
+        ) {
+          removedPosts.add(post)
+        }
+      }
+    }
+
+    const target =
+      mutation.target instanceof Element
+        ? mutation.target
+        : mutation.target.parentElement
+    if (target) {
+      for (const post of postAnalysisStates.keys()) {
+        if (post === target || post.contains(target)) {
+          changedPosts.add(post)
+        }
+      }
+    }
+  }
+
+  for (const post of removedPosts) {
+    nextAnalysisSequence(post)
+    clearPostClassification(post)
+    postAnalysisStates.delete(post)
+    changedPosts.delete(post)
+  }
+
+  for (const post of changedPosts) {
+    const state = postAnalysisStates.get(post)
+    if (
+      state?.classification &&
+      state.fingerprint !== getPostFingerprint(post, isHost(["quora.com"]))
+    ) {
+      clearPostClassification(post)
+    }
+  }
 }
 
 function loadFilterSettings() {
@@ -1250,7 +1426,7 @@ function renderAnalysisError(card: HTMLElement, message: string) {
     </div>
   `
   card.querySelector<HTMLElement>(".lc-note")!.textContent =
-    "Check that the local LarpWare API is running, then try again."
+    "Check that the configured LarpWare API is reachable, then try again."
 
   const heatmapSection =
     card.querySelector<HTMLElement>(".lc-heatmap")
@@ -1385,7 +1561,7 @@ function createAnalysisCard(title: string) {
         </div>
 
         <p class="lc-note">
-          Post text and supported images are sent to the local LarpWare service when you analyze.
+          Post text and supported images are sent to the configured LarpWare API when you analyze.
         </p>
 
       </section>
@@ -1482,28 +1658,28 @@ function mountSocialPost(post: Element) {
   }, true)
 
   const runAnalysis = async () => {
+    getPostAnalysisState(post)
+    const requestSequence = nextAnalysisSequence(post)
+    activeAnalysisSequences.set(post, requestSequence)
+    const requestUrl = location.href
+    const requestNavigationSequence = navigationSequence
+    clearPostClassification(post)
+
     const originalLabel = analyzeButton.textContent || "Analyze content"
-    let content = ""
-
-    if (isQuora) {
-      content = getQuoraPostText(post)
-    } else {
-      content = extractText(post, 12000)
-    }
-
-    const images = getPostImages(post)
-    const imageDescriptions = images
-      .map((image, index) =>
-        image.alt ? `Image ${index + 1}: ${image.alt}` : ""
+    const { content, images } = getAnalysisInput(post, isQuora)
+    const fingerprint = getContentFingerprint(content, images)
+    const isCurrentRequest = () =>
+      isCurrentAnalysis(
+        post,
+        requestSequence,
+        requestUrl,
+        requestNavigationSequence,
+        fingerprint,
+        () => getPostFingerprint(post, isQuora)
       )
-      .filter(Boolean)
-      .join(" ")
-
-    if (imageDescriptions) {
-      content = `${content} ${imageDescriptions}`.trim()
-    }
 
     if (!content.trim() && images.length === 0) {
+      activeAnalysisSequences.delete(post)
       renderAnalysisError(ui.card, "No readable post text or image was found.")
       ui.open()
       return
@@ -1517,21 +1693,27 @@ function mountSocialPost(post: Element) {
     try {
       const { responses, skippedImages } = await analyzeContent(content, images)
       const result = getAnalysisResult(responses, skippedImages)
+      if (!isCurrentRequest()) return
 
       renderResult(ui.card, result)
       updatePostImages()
-      applyClassification(post, result.classification)
+      applyClassification(post, result.classification, fingerprint)
     } catch (error) {
+      if (!isCurrentRequest()) return
       const detail = error instanceof Error ? error.message : String(error)
       console.error("[LarpCheck] Post analysis failed:", detail)
       renderAnalysisError(ui.card, detail)
     } finally {
-      analyzeButton.disabled = false
-      analyzeButton.textContent = originalLabel
+      if (activeAnalysisSequences.get(post) === requestSequence) {
+        activeAnalysisSequences.delete(post)
+        analyzeButton.disabled = false
+        analyzeButton.textContent = originalLabel
+      }
     }
   }
 
   analyzeButton.addEventListener("click", (event) => {
+    if (!event.isTrusted) return
     event.stopPropagation()
     void runAnalysis()
   })
@@ -1607,6 +1789,8 @@ function createPageWidget() {
         bottom: 58px;
         width: 365px;
         max-width: calc(100vw - 28px);
+        max-height: calc(100vh - 90px);
+        overflow-y: auto;
       }
 
       .lc-panel .lc-card {
@@ -1706,7 +1890,7 @@ function createPageWidget() {
         </div>
 
         <p class="lc-note">
-          Page text and supported images are sent to the local LarpWare service when you analyze.
+          Page text and supported images are sent to the configured LarpWare API when you analyze.
         </p>
 
       </section>
@@ -1739,20 +1923,31 @@ function createPageWidget() {
   const runAnalysis = async () => {
     const originalLabel = analyze.textContent || "Analyze entire page"
     const root = getDocumentRoot()
-    const images = getPostImages(root)
-    const text = extractText(root)
-    const imageDescriptions = images
-      .map((image, index) =>
-        image.alt ? `Image ${index + 1}: ${image.alt}` : ""
+    const requestSequence = nextAnalysisSequence(root)
+    activeAnalysisSequences.set(root, requestSequence)
+    const requestUrl = location.href
+    const requestNavigationSequence = navigationSequence
+    const { content, images } = getPageAnalysisInput(root)
+    const fingerprint = getContentFingerprint(content, images)
+    const isCurrentRequest = () =>
+      isCurrentAnalysis(
+        root,
+        requestSequence,
+        requestUrl,
+        requestNavigationSequence,
+        fingerprint,
+        () => {
+          if (getDocumentRoot() !== root) return ""
+          const currentInput = getPageAnalysisInput(root)
+          return getContentFingerprint(currentInput.content, currentInput.images)
+        }
       )
-      .filter(Boolean)
-      .join(" ")
-    const content = `${text} ${imageDescriptions}`.trim()
 
     highlightPostImages(images, root)
     renderImageEvidence(card, images)
 
     if (!content && images.length === 0) {
+      activeAnalysisSequences.delete(root)
       renderAnalysisError(card, "No readable page text or supported image was found.")
       return
     }
@@ -1764,20 +1959,25 @@ function createPageWidget() {
     try {
       const { responses, skippedImages } = await analyzeContent(content, images)
       const result = getAnalysisResult(responses, skippedImages)
+      if (!isCurrentRequest()) return
 
       renderResult(card, result)
-      applyClassification(root, result.classification)
     } catch (error) {
+      if (!isCurrentRequest()) return
       const detail = error instanceof Error ? error.message : String(error)
       console.error("[LarpCheck] Page analysis failed:", detail)
       renderAnalysisError(card, detail)
     } finally {
-      analyze.disabled = false
-      analyze.textContent = originalLabel
+      if (activeAnalysisSequences.get(root) === requestSequence) {
+        activeAnalysisSequences.delete(root)
+        analyze.disabled = false
+        analyze.textContent = originalLabel
+      }
     }
   }
 
   analyze.addEventListener("click", (event) => {
+    if (!event.isTrusted) return
     event.stopPropagation()
     void runAnalysis()
   })
@@ -1852,6 +2052,8 @@ loadFilterSettings()
 scan()
 
 const observer = new MutationObserver((mutations) => {
+  refreshPostStatesForMutations(mutations)
+
   const addedElements = mutations.some((mutation) =>
     Array.from(mutation.addedNodes).some(
       (node) => node.nodeType === Node.ELEMENT_NODE
@@ -1865,7 +2067,10 @@ const observer = new MutationObserver((mutations) => {
 
 observer.observe(document.documentElement, {
   childList: true,
-  subtree: true
+  subtree: true,
+  characterData: true,
+  attributes: true,
+  attributeFilter: ["alt", "src"]
 })
 
 // Handle SPA navigation
@@ -1874,7 +2079,10 @@ let currentUrl = location.href
 window.setInterval(() => {
   if (location.href !== currentUrl) {
     currentUrl = location.href
+    navigationSequence += 1
+    clearAllPostClassifications()
     document.getElementById(PAGE_HOST_ID)?.remove()
+    document.querySelectorAll(`[${HOST_ATTR}]`).forEach((host) => host.remove())
     scheduleScan()
   }
 }, 700)

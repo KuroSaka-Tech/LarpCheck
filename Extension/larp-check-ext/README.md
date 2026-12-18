@@ -2,6 +2,19 @@ This is a [Plasmo extension](https://docs.plasmo.com/) project bootstrapped with
 
 ## Getting Started
 
+Before running or building the extension, copy `.env.example` to `.env.local` and set:
+
+```powershell
+Copy-Item .env.example .env.local
+```
+
+```env
+PLASMO_PUBLIC_ANALYSIS_API_BASE_URL=https://api.example.com
+PLASMO_PUBLIC_ANALYSIS_API_HOST_PERMISSION=https://api.example.com/*
+```
+
+The host-permission pattern must match the configured API host. HTTPS endpoints are supported; plain HTTP is allowed only for `localhost`, `127.0.0.1`, or `[::1]`. These `PLASMO_PUBLIC_` values are included in the extension bundle, so do not put secrets in them.
+
 First, run the development server:
 
 ```bash

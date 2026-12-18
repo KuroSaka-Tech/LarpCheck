@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react"
+import { useEffect, useRef, useState } from "react"
 // @ts-ignore - CSS imports are handled by the extension bundler
 import "./popup.css"
 import {
@@ -51,6 +51,7 @@ function IndexPopup() {
   const [loading, setLoading] = useState(true)
   const [saveState, setSaveState] = useState("")
   const [error, setError] = useState("")
+  const saveSequence = useRef(0)
 
   useEffect(() => {
     let active = true
@@ -75,6 +76,7 @@ function IndexPopup() {
 
   const saveSettings = (nextSettings: FilterSettings) => {
     const previousSettings = settings
+    const requestSequence = ++saveSequence.current
     setSettings(nextSettings)
     setError("")
     setSaveState("Saving…")
@@ -82,6 +84,8 @@ function IndexPopup() {
     extensionApi.storage.local.set(
       { [FILTER_SETTINGS_KEY]: nextSettings },
       () => {
+        if (requestSequence !== saveSequence.current) return
+
         const storageError = extensionApi.runtime.lastError
 
         if (storageError) {
@@ -91,6 +95,7 @@ function IndexPopup() {
           return
         }
 
+        setError("")
         setSaveState("Saved")
       }
     )

@@ -10,6 +10,8 @@ import type {
 } from "./analysis-api"
 
 const MAX_UPLOAD_BYTES = 100 * 1024 * 1024
+const IMAGE_DOWNLOAD_TIMEOUT_MS = 15_000
+const ANALYSIS_TIMEOUT_MS = 60_000
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value)
@@ -60,38 +62,86 @@ async function fetchImage(imageUrl: string): Promise<File> {
     throw new Error("This image host is not supported for analysis.")
   }
 
-  const response = await fetch(url.href, {
-    credentials: "omit",
-    redirect: "error",
-    referrerPolicy: "no-referrer"
-  })
+  const controller = new AbortController()
+  let timedOut = false
+  let sizeLimitExceeded = false
+  const timeoutId = setTimeout(() => {
+    timedOut = true
+    controller.abort()
+  }, IMAGE_DOWNLOAD_TIMEOUT_MS)
 
-  if (!response.ok) {
-    throw new Error(`Could not download the image (HTTP ${response.status}).`)
+  try {
+    const response = await fetch(url.href, {
+      credentials: "omit",
+      redirect: "error",
+      referrerPolicy: "no-referrer",
+      signal: controller.signal
+    })
+
+    if (!response.ok) {
+      controller.abort()
+      throw new Error(`Could not download the image (HTTP ${response.status}).`)
+    }
+
+    const contentType = (response.headers.get("content-type") || "")
+      .split(";")[0]
+      .trim()
+      .toLowerCase()
+
+    if (!contentType.startsWith("image/")) {
+      controller.abort()
+      throw new Error("The post image URL did not return an image.")
+    }
+
+    const contentLengthHeader = response.headers.get("content-length")
+    const contentLength =
+      contentLengthHeader === null ? Number.NaN : Number(contentLengthHeader)
+    if (Number.isFinite(contentLength) && contentLength > MAX_UPLOAD_BYTES) {
+      sizeLimitExceeded = true
+      controller.abort()
+      throw new Error("The image exceeds the analysis API's 100 MiB upload limit.")
+    }
+
+    const reader = response.body?.getReader()
+    if (!reader) {
+      throw new Error("The image response could not be streamed.")
+    }
+
+    const chunks: BlobPart[] = []
+    let downloadedBytes = 0
+
+    try {
+      while (true) {
+        const { done, value } = await reader.read()
+        if (done) break
+
+        downloadedBytes += value.byteLength
+        if (downloadedBytes > MAX_UPLOAD_BYTES) {
+          sizeLimitExceeded = true
+          controller.abort()
+          throw new Error("The image exceeds the analysis API's 100 MiB upload limit.")
+        }
+
+        chunks.push(value)
+      }
+    } finally {
+      reader.releaseLock()
+    }
+
+    const filename = getImageFilename(contentType)
+    const blob = new Blob(chunks, { type: contentType })
+    return new File([blob], filename, { type: contentType })
+  } catch (error) {
+    if (sizeLimitExceeded) {
+      throw new Error("The image exceeds the analysis API's 100 MiB upload limit.")
+    }
+    if (timedOut) {
+      throw new Error("Image download timed out after 15 seconds.")
+    }
+    throw error
+  } finally {
+    clearTimeout(timeoutId)
   }
-
-  const contentType = (response.headers.get("content-type") || "")
-    .split(";")[0]
-    .trim()
-    .toLowerCase()
-
-  if (!contentType.startsWith("image/")) {
-    throw new Error("The post image URL did not return an image.")
-  }
-
-  const contentLength = Number(response.headers.get("content-length"))
-  if (Number.isFinite(contentLength) && contentLength > MAX_UPLOAD_BYTES) {
-    throw new Error("The image exceeds the analysis API's 100 MB upload limit.")
-  }
-
-  const filename = getImageFilename(contentType)
-  const blob = await response.blob()
-
-  if (blob.size > MAX_UPLOAD_BYTES) {
-    throw new Error("The image exceeds the analysis API's 100 MB upload limit.")
-  }
-
-  return new File([blob], filename, { type: contentType })
 }
 
 async function readErrorDetail(response: Response): Promise<string> {
@@ -119,18 +169,39 @@ async function analyze(request: AnalyzeMessageRequest) {
     form.append("file", image, image.name)
   }
 
-  const response = await fetch(`${getAnalysisApiBaseUrl()}/api/analyze`, {
-    method: "POST",
-    body: form
-  })
+  const controller = new AbortController()
+  let timedOut = false
+  const timeoutId = setTimeout(() => {
+    timedOut = true
+    controller.abort()
+  }, ANALYSIS_TIMEOUT_MS)
 
-  if (!response.ok) {
-    const detail = await readErrorDetail(response)
-    throw new Error(`LarpWare API error (${response.status}): ${detail}`)
+  try {
+    const response = await fetch(`${getAnalysisApiBaseUrl()}/api/analyze`, {
+      method: "POST",
+      body: form,
+      redirect: "error",
+      signal: controller.signal
+    })
+
+    if (!response.ok) {
+      const detail = await readErrorDetail(response)
+      if (timedOut) {
+        throw new Error("LarpWare analysis timed out after 60 seconds.")
+      }
+      throw new Error(`LarpWare API error (${response.status}): ${detail}`)
+    }
+
+    const payload: unknown = await response.json()
+    return parseAnalyzeResponse(payload)
+  } catch (error) {
+    if (timedOut) {
+      throw new Error("LarpWare analysis timed out after 60 seconds.")
+    }
+    throw error
+  } finally {
+    clearTimeout(timeoutId)
   }
-
-  const payload: unknown = await response.json()
-  return parseAnalyzeResponse(payload)
 }
 
 const chromeApi = (globalThis as unknown as {
