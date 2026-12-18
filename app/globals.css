@@ -1,26 +1,176 @@
 @import "tailwindcss";
 
 :root {
-  --background: #ffffff;
-  --foreground: #171717;
+  color-scheme: dark;
+
+  --background: #111111;
+  --foreground: #ededed;
+  --surface: #18181a;
+  --surface-raised: #1f1f22;
+  --border: rgba(255, 255, 255, 0.08);
+  --border-strong: rgba(255, 255, 255, 0.16);
+  --text-secondary: #a1a1aa;
+  /* #8b8b94 reaches ~5.6:1 on #111111 and ~5.0:1 on #18181a (WCAG 1.4.3 AA) */
+  --text-muted: #8b8b94;
+  --primary: #ededed;
+  --primary-foreground: #111111;
+  --focus-ring: #ededed;
+
+  --status-authentic: #4ade80;
+  --status-suspicious: #eab308;
+  --status-manipulated: #f87171;
+
+  --ease-out: cubic-bezier(0.22, 1, 0.36, 1);
+
+  /* Isolated RainbowButton hues (extension download CTA only) */
+  --rainbow-1: #ff5f6d;
+  --rainbow-2: #ffc371;
+  --rainbow-3: #4ade80;
+  --rainbow-4: #38bdf8;
+  --rainbow-5: #a78bfa;
+
+  /* MorphOrb tokens */
+  --mo-radius: 14px;
+  --mo-pad: 6px;
+  --mo-border: 1px;
+  --mo-ease: cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 @theme inline {
   --color-background: var(--background);
   --color-foreground: var(--foreground);
-  --font-sans: var(--font-geist-sans);
-  --font-mono: var(--font-geist-mono);
+  --color-surface: var(--surface);
+  --color-surface-raised: var(--surface-raised);
+  --color-border: var(--border);
+  --color-border-strong: var(--border-strong);
+  --color-secondary: var(--text-secondary);
+  --color-muted: var(--text-muted);
+  --color-primary: var(--primary);
+  --color-primary-foreground: var(--primary-foreground);
+
+  --color-authentic: var(--status-authentic);
+  --color-suspicious: var(--status-suspicious);
+  --color-manipulated: var(--status-manipulated);
+
+  --font-sans: var(--font-geist-sans), ui-sans-serif, system-ui, sans-serif;
+  --font-mono: var(--font-geist-mono), ui-monospace, monospace;
 }
 
-@media (prefers-color-scheme: dark) {
-  :root {
-    --background: #0a0a0a;
-    --foreground: #ededed;
+@layer base {
+  html,
+  body {
+    background-color: var(--background);
+    color: var(--foreground);
+    font-family: var(--font-sans);
+  }
+
+  :focus-visible {
+    outline: 2px solid var(--focus-ring);
+    outline-offset: 2px;
   }
 }
 
-body {
-  background: var(--background);
-  color: var(--foreground);
-  font-family: Arial, Helvetica, sans-serif;
+/* 3x3 architectural hairline grid framing empty and error states (from .agents/refferce/404-reff.png) */
+.hairline-grid {
+  position: relative;
+  display: grid;
+  grid-template-columns: minmax(16px, 1fr) minmax(0, 560px) minmax(16px, 1fr);
+  grid-template-rows: minmax(48px, 1fr) auto minmax(48px, 1fr);
+  min-height: 100svh;
+  background-color: var(--background);
+}
+
+.hairline-grid-cell {
+  border-color: var(--border);
+}
+
+@keyframes rainbow-shift {
+  0% {
+    background-position: 0% 50%;
+  }
+  100% {
+    background-position: 200% 50%;
+  }
+}
+
+.rainbow-cta {
+  background:
+    linear-gradient(var(--surface), var(--surface)) padding-box,
+    linear-gradient(
+        90deg,
+        var(--rainbow-1),
+        var(--rainbow-2),
+        var(--rainbow-3),
+        var(--rainbow-4),
+        var(--rainbow-5),
+        var(--rainbow-1)
+      )
+      border-box;
+  background-size: 100% 100%, 200% 100%;
+  border: 1.5px solid transparent;
+  animation: rainbow-shift 6s linear infinite;
+}
+
+.rainbow-cta:hover {
+  background:
+    linear-gradient(var(--surface-raised), var(--surface-raised)) padding-box,
+    linear-gradient(
+        90deg,
+        var(--rainbow-1),
+        var(--rainbow-2),
+        var(--rainbow-3),
+        var(--rainbow-4),
+        var(--rainbow-5),
+        var(--rainbow-1)
+      )
+      border-box;
+  background-size: 100% 100%, 200% 100%;
+}
+
+/* Minimal MorphOrb layout & state styles (no width/height transitions) */
+.mo-shell {
+  border-radius: var(--mo-radius);
+  padding: var(--mo-pad);
+  border: var(--mo-border) solid var(--border);
+  background-color: var(--surface);
+  transition: border-color 180ms var(--mo-ease), background-color 180ms var(--mo-ease);
+}
+
+.mo-shell:focus-within {
+  border-color: var(--border-strong);
+}
+
+.mo-shell:has(input:focus-visible) {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
+}
+
+.mo-shell[data-state="checking"] {
+  border-color: rgba(74, 222, 128, 0.32);
+}
+
+.mo-shell[data-state="error"] {
+  border-color: rgba(248, 113, 113, 0.45);
+}
+
+/* Concentric inner radius: max(14 - 1 - 6, 14 / 2) = 7px (matches CR-1..3) */
+.mo-control {
+  border-radius: max(calc(var(--mo-radius) - var(--mo-border) - var(--mo-pad)), calc(var(--mo-radius) / 2));
+}
+
+.mo-orb-canvas {
+  display: block;
+  width: 28px;
+  height: 28px;
+  flex-shrink: 0;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .rainbow-cta {
+    animation: none;
+  }
+
+  .mo-shell {
+    transition: none;
+  }
 }

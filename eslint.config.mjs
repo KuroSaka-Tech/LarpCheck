@@ -12,6 +12,10 @@ const eslintConfig = defineConfig([
     "out/**",
     "build/**",
     "next-env.d.ts",
+    // Read-only browser extension workspace (separate Plasmo build & config):
+    "Extension/**",
+    // Agent skill & rule files (not Next.js app source):
+    ".agents/**",
   ]),
 ]);
 
