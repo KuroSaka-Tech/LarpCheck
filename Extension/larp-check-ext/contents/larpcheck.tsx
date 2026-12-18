@@ -32,6 +32,8 @@ type Finding = {
   title: string
   detail: string
   severity: "low" | "medium" | "high"
+  probability?: number
+  chartLabel?: string
 }
 
 type AnalysisResult = {
@@ -114,12 +116,12 @@ button {
 }
 
 .lc-card {
-  width: 340px;
-  max-width: calc(100vw - 32px);
+  width: 400px;
+  max-width: calc(100vw - 24px);
   background: #fff;
   border: 1px solid #e8e7ee;
   border-radius: 16px;
-  padding: 18px;
+  padding: 16px;
   box-shadow: 0 14px 45px #1414282b;
   color: #000;
 }
@@ -192,7 +194,7 @@ button {
   font-size: 13px;
   line-height: 1.55;
   color: #222;
-  margin: 12px 0 0;
+  margin: 8px 0 0;
 }
 
 .lc-score-row {
@@ -206,13 +208,14 @@ button {
   width: 68px;
   height: 68px;
   flex: none;
-  border: 5px solid #eee9ff;
-  border-top-color: ${PURPLE};
   border-radius: 50%;
   display: grid;
   place-items: center;
   font-size: 19px;
   font-weight: 750;
+  background:
+    radial-gradient(closest-side, #fff 78%, transparent 80%),
+    conic-gradient(${PURPLE} var(--score-progress, 0%), #eee9ff 0);
 }
 
 .lc-score small {
@@ -242,9 +245,48 @@ button {
   font-weight: 750;
 }
 
-.lc-image-grid {
+.lc-chart-grid {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+  margin-top: 9px;
+}
+
+.lc-chart-item {
+  display: grid;
+  justify-items: center;
+  gap: 5px;
+  min-width: 0;
+  text-align: center;
+}
+
+.lc-chart-ring {
+  width: 58px;
+  height: 58px;
+  display: grid;
+  place-items: center;
+  border-radius: 50%;
+  background:
+    radial-gradient(closest-side, #fff 78%, transparent 80%),
+    conic-gradient(var(--chart-color) var(--chart-progress), #eceaf1 0);
+}
+
+.lc-chart-ring span {
+  font-size: 12px;
+  font-weight: 750;
+  color: #111;
+}
+
+.lc-chart-label {
+  font-size: 11px;
+  font-weight: 650;
+  line-height: 1.2;
+  color: #333;
+}
+
+.lc-image-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(64px, 1fr));
   gap: 8px;
   margin-top: 10px;
 }
@@ -256,7 +298,7 @@ button {
 .lc-image-preview {
   display: block;
   width: 100%;
-  height: 68px;
+  height: 60px;
   border: 1px solid #e7e4ef;
   border-radius: 8px;
   background: #f7f7f7;
@@ -273,13 +315,13 @@ button {
 }
 
 .lc-heatmap {
-  margin-top: 14px;
+  margin-top: 10px;
 }
 
 .lc-heatmap-preview {
   display: block;
   width: 100%;
-  max-height: 220px;
+  max-height: 180px;
   margin-top: 8px;
   border: 1px solid #e7e4ef;
   border-radius: 8px;
@@ -488,7 +530,6 @@ function getMode(): Mode {
 
   return "page"
 }
-
 
 
 
@@ -766,8 +807,7 @@ function renderImageEvidence(
 
   section.hidden = images.length === 0
   count.textContent =
-    `${images.length} image${images.length === 1 ? "" : "s"} detected. ` +
-    "Highlights mark media for review; they are not a fake-content verdict."
+    `${images.length} image${images.length === 1 ? "" : "s"} highlighted for review.`
   grid.replaceChildren()
 
   images.slice(0, 4).forEach((image, index) => {
@@ -904,6 +944,8 @@ function getAnalysisResult(
           ? " (a short-caption signal may be excluded from the overall score)"
           : ""
       }`,
+      probability: textProbability,
+      chartLabel: "AI text",
       severity:
         textProbability >= 0.65 && !shortCaptionExcluded ? "high" : "low"
     })
@@ -913,6 +955,8 @@ function getAnalysisResult(
     findings.push({
       title: "Visual manipulation probability",
       detail: `${Math.round(visualProbability * 100)}%`,
+      probability: visualProbability,
+      chartLabel: "Visual",
       severity: visualProbability >= 0.65 ? "high" : "low"
     })
   }
@@ -921,6 +965,8 @@ function getAnalysisResult(
     findings.push({
       title: "Image and text mismatch",
       detail: `${Math.round(mismatchProbability * 100)}%`,
+      probability: mismatchProbability,
+      chartLabel: "Mismatch",
       severity:
         mismatchProbability >= 0.7
           ? "high"
@@ -1017,8 +1063,8 @@ function getAnalysisResult(
   )
 
   const analysisSummary = responses.length === 1
-    ? `LarpWare returned ${primary.overall_verdict.toLowerCase()} with an authenticity score of ${primary.authenticity_score}/100.`
-    : `LarpWare analyzed ${responses.length} media items; the lowest authenticity score was ${primary.authenticity_score}/100 (${primary.overall_verdict.toLowerCase()}).`
+    ? "Analysis complete."
+    : `${responses.length} media items analyzed.`
 
   return {
     verdict: primary.overall_verdict,
@@ -1327,7 +1373,12 @@ function renderResult(
         </div>
       `
       : `
-        <div class="lc-score">
+        <div
+          class="lc-score"
+          role="img"
+          aria-label="Authenticity score ${result.score} out of 100"
+          style="--score-progress:${result.score}%"
+        >
           ${result.score}<small>/100</small>
         </div>
         <div>
@@ -1342,10 +1393,53 @@ function renderResult(
     ".lc-summary"
   )!.textContent = result.summary
 
+  const chartSection =
+    card.querySelector<HTMLElement>(".lc-chart-section")
+  const chartGrid =
+    card.querySelector<HTMLElement>(".lc-chart-grid")
+  const chartFindings = result.findings.filter(
+    (finding): finding is Finding & { probability: number } =>
+      typeof finding.probability === "number"
+  )
+
+  if (chartSection && chartGrid) {
+    chartSection.hidden = chartFindings.length === 0
+    chartGrid.innerHTML = chartFindings
+      .map((finding) => {
+        const percentage = Math.round(finding.probability * 100)
+        const chartColor =
+          finding.severity === "high"
+            ? "#c93850"
+            : finding.severity === "medium"
+              ? "#a65d0b"
+              : PURPLE
+
+        return `
+          <div class="lc-chart-item">
+            <div
+              class="lc-chart-ring"
+              role="img"
+              aria-label="${escapeHtml(finding.title)}: ${percentage}%"
+              style="--chart-progress:${percentage}%;--chart-color:${chartColor}"
+            >
+              <span>${percentage}%</span>
+            </div>
+            <div class="lc-chart-label">${escapeHtml(finding.chartLabel || finding.title)}</div>
+          </div>
+        `
+      })
+      .join("")
+  }
+
   const findings =
     card.querySelector<HTMLElement>(".lc-findings")!
 
-  findings.innerHTML = result.findings
+  const additionalFindings = result.findings.filter(
+    (finding) => finding.probability === undefined
+  )
+
+  findings.innerHTML = additionalFindings.length
+    ? additionalFindings
     .map((finding) => `
       <div class="lc-finding">
         <div class="lc-finding-title">
@@ -1357,6 +1451,7 @@ function renderResult(
       </div>
     `)
     .join("")
+    : `<div class="lc-muted">No additional flags.</div>`
 
   card.querySelector<HTMLElement>(
     ".lc-note"
@@ -1404,6 +1499,13 @@ function renderAnalysisLoading(card: HTMLElement, message: string) {
     heatmapImage.removeAttribute("src")
     heatmapSection.hidden = true
   }
+
+  const chartSection = card.querySelector<HTMLElement>(".lc-chart-section")
+  const chartGrid = card.querySelector<HTMLElement>(".lc-chart-grid")
+  if (chartSection && chartGrid) {
+    chartSection.hidden = true
+    chartGrid.replaceChildren()
+  }
 }
 
 function renderAnalysisError(card: HTMLElement, message: string) {
@@ -1427,6 +1529,13 @@ function renderAnalysisError(card: HTMLElement, message: string) {
   `
   card.querySelector<HTMLElement>(".lc-note")!.textContent =
     "Check that the configured LarpWare API is reachable, then try again."
+
+  const chartSection = card.querySelector<HTMLElement>(".lc-chart-section")
+  const chartGrid = card.querySelector<HTMLElement>(".lc-chart-grid")
+  if (chartSection && chartGrid) {
+    chartSection.hidden = true
+    chartGrid.replaceChildren()
+  }
 
   const heatmapSection =
     card.querySelector<HTMLElement>(".lc-heatmap")
@@ -1532,6 +1641,11 @@ function createAnalysisCard(title: string) {
           <div class="lc-muted lc-image-count"></div>
           <div class="lc-image-grid"></div>
           <div class="lc-muted lc-image-more"></div>
+        </div>
+
+        <div class="lc-chart-section" hidden>
+          <div class="lc-section">Model signals</div>
+          <div class="lc-chart-grid"></div>
         </div>
 
         <div class="lc-divider"></div>
@@ -1787,8 +1901,8 @@ function createPageWidget() {
         position: absolute;
         right: 0;
         bottom: 58px;
-        width: 365px;
-        max-width: calc(100vw - 28px);
+        width: 420px;
+        max-width: calc(100vw - 24px);
         max-height: calc(100vh - 90px);
         overflow-y: auto;
       }
@@ -1861,6 +1975,11 @@ function createPageWidget() {
           <div class="lc-muted lc-image-count"></div>
           <div class="lc-image-grid"></div>
           <div class="lc-muted lc-image-more"></div>
+        </div>
+
+        <div class="lc-chart-section" hidden>
+          <div class="lc-section">Model signals</div>
+          <div class="lc-chart-grid"></div>
         </div>
 
         <div class="lc-divider"></div>
