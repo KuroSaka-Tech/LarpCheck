@@ -58,6 +58,7 @@ Because the extension is distributed via GitHub Releases before store approval, 
 git clone [https://github.com/KuroSaka-Tech/LarpCheck.git](https://github.com/KuroSaka-Tech/LarpCheck.git)
 cd LarpCheck
 npm install
+```
 
 Create a .env.local file in the project root:
 LARPWARE_API_URL=[https://cyberbee-pro--larpware-api-serve.modal.run](https://cyberbee-pro--larpware-api-serve.modal.run)
