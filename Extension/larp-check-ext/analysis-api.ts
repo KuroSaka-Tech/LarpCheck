@@ -54,6 +54,31 @@ export function getAnalysisApiBaseUrl(): string {
 
 export type MediaType = "text" | "image" | "video" | "multimodal"
 export type Verdict = "Authentic" | "Suspicious" | "Likely Manipulated"
+export type FactCheckStatus =
+  | "supported"
+  | "refuted"
+  | "disputed"
+  | "unverified"
+  | "skipped"
+
+export type FactCheckSource = {
+  title: string | null
+  url: string | null
+  publisher: string | null
+  rating: string | null
+}
+
+export type FactCheckClaim = {
+  claim: string
+  verdict: string | null
+  sources: FactCheckSource[]
+}
+
+export type FactCheckReport = {
+  status: FactCheckStatus
+  claims: FactCheckClaim[]
+  detail: string | null
+}
 
 export type ProvenanceReport = {
   status: string
@@ -75,6 +100,7 @@ export type AnalyzeResponse = {
   }
   flags: string[]
   provenance: ProvenanceReport | null
+  fact_check: FactCheckReport | null
   heatmap_base64: string | null
   frame_timeline: unknown[] | null
 }
@@ -131,6 +157,74 @@ function isVerdict(value: unknown): value is Verdict {
     value === "Suspicious" ||
     value === "Likely Manipulated"
   )
+}
+
+function isFactCheckStatus(value: unknown): value is FactCheckStatus {
+  return (
+    value === "supported" ||
+    value === "refuted" ||
+    value === "disputed" ||
+    value === "unverified" ||
+    value === "skipped"
+  )
+}
+
+export function normalizeSafeHttpUrl(
+  raw: string | null | undefined
+): string | null {
+  const trimmed = raw?.trim()
+  if (!trimmed) return null
+
+  try {
+    const parsed = new URL(trimmed)
+    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+      return null
+    }
+    return parsed.href
+  } catch {
+    return null
+  }
+}
+
+function parseFactCheckSource(value: unknown): FactCheckSource | null {
+  if (!isRecord(value)) return null
+  return {
+    title: typeof value.title === "string" ? value.title : null,
+    url: typeof value.url === "string" ? normalizeSafeHttpUrl(value.url) : null,
+    publisher: typeof value.publisher === "string" ? value.publisher : null,
+    rating: typeof value.rating === "string" ? value.rating : null
+  }
+}
+
+function parseFactCheck(value: unknown): FactCheckReport | null {
+  if (value === null || value === undefined) return null
+  if (!isRecord(value) || !isFactCheckStatus(value.status)) {
+    throw new Error("The analysis API returned an invalid fact-check report.")
+  }
+
+  const claims: FactCheckClaim[] = []
+  if (Array.isArray(value.claims)) {
+    for (const item of value.claims) {
+      if (!isRecord(item) || typeof item.claim !== "string") continue
+      const rawSources = Array.isArray(item.sources) ? item.sources : []
+      const sources: FactCheckSource[] = []
+      for (const source of rawSources) {
+        const parsed = parseFactCheckSource(source)
+        if (parsed) sources.push(parsed)
+      }
+      claims.push({
+        claim: item.claim,
+        verdict: typeof item.verdict === "string" ? item.verdict : null,
+        sources
+      })
+    }
+  }
+
+  return {
+    status: value.status,
+    claims,
+    detail: typeof value.detail === "string" ? value.detail : null
+  }
 }
 
 export function isSupportedImageUrl(value: string): boolean {
@@ -214,6 +308,7 @@ export function parseAnalyzeResponse(value: unknown): AnalyzeResponse {
     },
     flags: value.flags,
     provenance: parseProvenance(value.provenance),
+    fact_check: parseFactCheck(value.fact_check),
     heatmap_base64: heatmapBase64,
     frame_timeline: frameTimeline
   }
