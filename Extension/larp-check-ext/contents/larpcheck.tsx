@@ -8,12 +8,16 @@ import {
 import type { FilterSettings } from "../settings"
 import {
   ANALYZE_MESSAGE_TYPE,
-  isSupportedImageUrl
+  isSupportedImageUrl,
+  normalizeSafeHttpUrl
 } from "../analysis-api"
 import type {
   AnalyzeMessageRequest,
   AnalyzeMessageReply,
-  AnalyzeResponse
+  AnalyzeResponse,
+  FactCheckClaim,
+  FactCheckReport,
+  FactCheckStatus
 } from "../analysis-api"
 
 export const config = {
@@ -41,6 +45,7 @@ type AnalysisResult = {
   score: number | null
   summary: string
   findings: Finding[]
+  factCheck: FactCheckReport | null
   disclaimer: string
   classification: {
     aiGenerated: boolean
@@ -347,6 +352,95 @@ button {
   color: #333;
   line-height: 1.45;
   margin-top: 4px;
+}
+
+.lc-fact-check-status {
+  font-size: 12px;
+  font-weight: 650;
+  color: #333;
+  margin-top: 6px;
+}
+
+.lc-fact-check-status.high {
+  color: #c93850;
+}
+
+.lc-fact-check-status.medium {
+  color: #a65d0b;
+}
+
+.lc-fact-check-status.low {
+  color: #187943;
+}
+
+.lc-fact-check-list {
+  display: grid;
+  gap: 8px;
+  margin-top: 9px;
+}
+
+.lc-fact-check-card {
+  display: block;
+  border: 1px solid #e7e4ef;
+  border-radius: 10px;
+  background: #faf9fd;
+  padding: 10px 11px;
+  color: inherit;
+  text-decoration: none;
+}
+
+a.lc-fact-check-card:hover {
+  border-color: #c9bef5;
+  background: #f4f1fc;
+}
+
+a.lc-fact-check-card:focus-visible {
+  outline: 2px solid ${PURPLE};
+  outline-offset: 2px;
+}
+
+.lc-fact-check-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.lc-fact-check-publisher {
+  font-size: 11px;
+  font-weight: 700;
+  color: #333;
+}
+
+.lc-fact-check-rating {
+  display: inline-flex;
+  align-items: center;
+  border: 1px solid #ddd7f5;
+  border-radius: 999px;
+  background: #fff;
+  color: #111;
+  padding: 2px 7px;
+  font-size: 10px;
+  font-weight: 700;
+}
+
+.lc-fact-check-claim {
+  font-size: 12px;
+  line-height: 1.45;
+  color: #111;
+  margin-top: 6px;
+}
+
+.lc-fact-check-link {
+  display: inline-block;
+  margin-top: 6px;
+  font-size: 11px;
+  font-weight: 650;
+  color: ${PURPLE};
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  word-break: break-word;
 }
 
 .lc-actions {
@@ -1066,11 +1160,52 @@ function getAnalysisResult(
     ? "Analysis complete."
     : `${responses.length} media items analyzed.`
 
+  const factCheckReports = responses
+    .map((response) => response.fact_check)
+    .filter((report): report is FactCheckReport => report !== null)
+
+  const statusPriority: Record<FactCheckStatus, number> = {
+    refuted: 5,
+    disputed: 4,
+    supported: 3,
+    unverified: 2,
+    skipped: 1
+  }
+
+  let mergedFactCheck: FactCheckReport | null = null
+  if (factCheckReports.length > 0) {
+    const primaryReport = factCheckReports.reduce((best, report) =>
+      statusPriority[report.status] > statusPriority[best.status] ? report : best
+    )
+    const seenClaimKeys = new Set<string>()
+    const mergedClaims: FactCheckClaim[] = []
+
+    for (const report of factCheckReports) {
+      for (const item of report.claims) {
+        const firstUrl = item.sources[0]?.url ?? ""
+        const key = `${item.claim.trim().toLowerCase()}|${firstUrl}`
+        if (seenClaimKeys.has(key)) continue
+        seenClaimKeys.add(key)
+        mergedClaims.push(item)
+      }
+    }
+
+    mergedFactCheck = {
+      status: primaryReport.status,
+      claims: mergedClaims,
+      detail:
+        primaryReport.detail ||
+        factCheckReports.find((report) => Boolean(report.detail))?.detail ||
+        null
+    }
+  }
+
   return {
     verdict: primary.overall_verdict,
     score: primary.authenticity_score,
     summary: analysisSummary,
     findings,
+    factCheck: mergedFactCheck,
     disclaimer:
       "AI scores are model estimates, not definitive proof. Provenance markers are unverified unless the signature is verified.",
     classification: { aiGenerated, fake },
@@ -1335,6 +1470,137 @@ function escapeHtml(value: string): string {
   })[char]!)
 }
 
+type ClaimReviewCard = {
+  claim: string
+  publisher: string | null
+  rating: string | null
+  title: string | null
+  safeUrl: string | null
+}
+
+function getFactCheckStatusMeta(status: FactCheckStatus): {
+  label: string
+  tone: "" | "high" | "medium" | "low"
+} {
+  switch (status) {
+    case "supported":
+      return { label: "Supported by published reviews", tone: "low" }
+    case "refuted":
+      return { label: "Refuted by published reviews", tone: "high" }
+    case "disputed":
+      return { label: "Disputed across published reviews", tone: "medium" }
+    case "skipped":
+      return { label: "Fact-check skipped", tone: "" }
+    case "unverified":
+    default:
+      return { label: "No conclusive fact-check found", tone: "" }
+  }
+}
+
+function buildClaimReviewCards(claims: FactCheckClaim[]): ClaimReviewCard[] {
+  const seen = new Set<string>()
+  const cards: ClaimReviewCard[] = []
+
+  for (const item of claims) {
+    if (item.sources.length === 0) {
+      const key = `${item.claim.trim().toLowerCase()}|`
+      if (seen.has(key)) continue
+      seen.add(key)
+      cards.push({
+        claim: item.claim,
+        publisher: null,
+        rating: item.verdict,
+        title: null,
+        safeUrl: null
+      })
+      continue
+    }
+
+    for (const source of item.sources) {
+      const safeUrl = normalizeSafeHttpUrl(source.url)
+      const key = `${item.claim.trim().toLowerCase()}|${safeUrl ?? source.title ?? source.publisher ?? ""}`
+      if (seen.has(key)) continue
+      seen.add(key)
+      cards.push({
+        claim: item.claim,
+        publisher: source.publisher,
+        rating: source.rating || item.verdict,
+        title: source.title,
+        safeUrl
+      })
+    }
+  }
+
+  return cards
+}
+
+function renderFactChecks(card: HTMLElement, factCheck: FactCheckReport | null) {
+  const container = card.querySelector<HTMLElement>(".lc-fact-checks")
+  if (!container) return
+
+  if (!factCheck) {
+    container.innerHTML = `<div class="lc-muted" style="margin-top:8px">No published ClaimReview matches found.</div>`
+    return
+  }
+
+  const meta = getFactCheckStatusMeta(factCheck.status)
+  const cards = buildClaimReviewCards(factCheck.claims)
+
+  const headerParts = [
+    `<div class="lc-fact-check-status ${meta.tone}">${escapeHtml(meta.label)}</div>`
+  ]
+  if (factCheck.detail) {
+    headerParts.push(`<div class="lc-muted">${escapeHtml(factCheck.detail)}</div>`)
+  }
+
+  if (cards.length === 0) {
+    headerParts.push(
+      `<div class="lc-muted" style="margin-top:8px">No published ClaimReview matches found.</div>`
+    )
+    container.innerHTML = headerParts.join("")
+    return
+  }
+
+  const cardsHtml = cards
+    .map((entry) => {
+      const metaParts: string[] = []
+      if (entry.publisher || entry.rating) {
+        metaParts.push(`<div class="lc-fact-check-meta">`)
+        metaParts.push(
+          entry.publisher
+            ? `<span class="lc-fact-check-publisher">${escapeHtml(entry.publisher)}</span>`
+            : `<span></span>`
+        )
+        if (entry.rating) {
+          metaParts.push(
+            `<span class="lc-fact-check-rating">${escapeHtml(entry.rating)}</span>`
+          )
+        }
+        metaParts.push(`</div>`)
+      }
+
+      const bodyHtml = `
+        ${metaParts.join("")}
+        <div class="lc-fact-check-claim">${escapeHtml(entry.claim)}</div>
+        ${
+          entry.safeUrl
+            ? `<span class="lc-fact-check-link">${escapeHtml(entry.title || entry.safeUrl)} ↗</span>`
+            : entry.title
+              ? `<div class="lc-muted">${escapeHtml(entry.title)}</div>`
+              : ""
+        }
+      `
+
+      if (entry.safeUrl) {
+        return `<a class="lc-fact-check-card" href="${escapeHtml(entry.safeUrl)}" target="_blank" rel="noopener noreferrer">${bodyHtml}</a>`
+      }
+      return `<div class="lc-fact-check-card">${bodyHtml}</div>`
+    })
+    .join("")
+
+  container.innerHTML = `${headerParts.join("")}<div class="lc-fact-check-list">${cardsHtml}</div>`
+}
+
 // ============================================
 // RENDER ANALYSIS RESULT
 // ============================================
@@ -1453,6 +1719,8 @@ function renderResult(
     .join("")
     : `<div class="lc-muted">No additional flags.</div>`
 
+  renderFactChecks(card, result.factCheck)
+
   card.querySelector<HTMLElement>(
     ".lc-note"
   )!.textContent = result.disclaimer
@@ -1506,6 +1774,11 @@ function renderAnalysisLoading(card: HTMLElement, message: string) {
     chartSection.hidden = true
     chartGrid.replaceChildren()
   }
+
+  const factChecks = card.querySelector<HTMLElement>(".lc-fact-checks")
+  if (factChecks) {
+    factChecks.innerHTML = `<div class="lc-muted" style="margin-top:8px">Checking published ClaimReview sources…</div>`
+  }
 }
 
 function renderAnalysisError(card: HTMLElement, message: string) {
@@ -1544,6 +1817,11 @@ function renderAnalysisError(card: HTMLElement, message: string) {
   if (heatmapSection && heatmapImage) {
     heatmapImage.removeAttribute("src")
     heatmapSection.hidden = true
+  }
+
+  const factChecks = card.querySelector<HTMLElement>(".lc-fact-checks")
+  if (factChecks) {
+    factChecks.innerHTML = `<div class="lc-muted" style="margin-top:8px">Unavailable while analysis failed.</div>`
   }
 }
 
@@ -1644,8 +1922,19 @@ function createAnalysisCard(title: string) {
         </div>
 
         <div class="lc-chart-section" hidden>
-          <div class="lc-section">Model signals</div>
+          <div class="lc-section">Model Indicators</div>
           <div class="lc-chart-grid"></div>
+        </div>
+
+        <div class="lc-divider"></div>
+
+        <div class="lc-fact-checks-section">
+          <div class="lc-section">Published Fact-Checks (Google ClaimReview)</div>
+          <div class="lc-fact-checks">
+            <div class="lc-muted" style="margin-top:8px">
+              Run an analysis to check published reviews.
+            </div>
+          </div>
         </div>
 
         <div class="lc-divider"></div>
@@ -1978,8 +2267,19 @@ function createPageWidget() {
         </div>
 
         <div class="lc-chart-section" hidden>
-          <div class="lc-section">Model signals</div>
+          <div class="lc-section">Model Indicators</div>
           <div class="lc-chart-grid"></div>
+        </div>
+
+        <div class="lc-divider"></div>
+
+        <div class="lc-fact-checks-section">
+          <div class="lc-section">Published Fact-Checks (Google ClaimReview)</div>
+          <div class="lc-fact-checks">
+            <div class="lc-muted" style="margin-top:8px">
+              Run an analysis to check published reviews.
+            </div>
+          </div>
         </div>
 
         <div class="lc-divider"></div>

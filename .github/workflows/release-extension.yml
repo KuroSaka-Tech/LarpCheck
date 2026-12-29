@@ -106,6 +106,25 @@ jobs:
           npm run package
           npm run package:firefox
 
+      - name: Sign & upload Firefox add-on (AMO)
+        env:
+          AMO_JWT_ISSUER: ${{ secrets.AMO_JWT_ISSUER }}
+          AMO_JWT_SECRET: ${{ secrets.AMO_JWT_SECRET }}
+        run: |
+          set -euo pipefail
+          if [ -z "${AMO_JWT_ISSUER:-}" ] || [ -z "${AMO_JWT_SECRET:-}" ]; then
+            echo "::notice::AMO_JWT_ISSUER or AMO_JWT_SECRET not set; skipping Firefox add-on signing."
+            exit 0
+          fi
+          rm -rf build/signed
+          mkdir -p build/signed
+          npx --yes web-ext sign \
+            --source-dir build/firefox-mv2-prod \
+            --artifacts-dir build/signed \
+            --channel unlisted \
+            --api-key "$AMO_JWT_ISSUER" \
+            --api-secret "$AMO_JWT_SECRET"
+
       - name: Stage archives, verify hygiene, and generate checksums
         run: |
           set -euo pipefail
@@ -113,6 +132,11 @@ jobs:
           mkdir -p release-dist
           cp build/chrome-mv3-prod.zip release-dist/larp-check-ext-chrome-mv3.zip
           cp build/firefox-mv2-prod.zip release-dist/larp-check-ext-firefox-mv2.zip
+
+          shopt -s nullglob
+          for xpi in build/signed/*.xpi; do
+            cp "$xpi" release-dist/
+          done
 
           for archive in release-dist/*.zip; do
             entries="$(unzip -Z1 "$archive")"
@@ -126,7 +150,12 @@ jobs:
             fi
           done
 
-          (cd release-dist && sha256sum *.zip > SHA256SUMS.txt)
+          (
+            cd release-dist
+            shopt -s nullglob
+            files=(*.zip *.xpi)
+            sha256sum "${files[@]}" > SHA256SUMS.txt
+          )
 
       - name: Publish GitHub Release assets
         env:
@@ -137,16 +166,20 @@ jobs:
           IS_DRAFT: ${{ steps.meta.outputs.draft }}
         run: |
           set -euo pipefail
+          shopt -s nullglob
+          assets=(
+            release-dist/larp-check-ext-chrome-mv3.zip
+            release-dist/larp-check-ext-firefox-mv2.zip
+            release-dist/*.xpi
+            release-dist/SHA256SUMS.txt
+          )
+
           if existing_is_draft="$(gh release view "$TAG_NAME" --json isDraft --jq .isDraft 2>/dev/null)"; then
             if [ "$IS_DRAFT" = "true" ] && [ "$existing_is_draft" = "false" ]; then
               echo "::error::Refusing to overwrite published release $TAG_NAME during a draft workflow_dispatch run"
               exit 1
             fi
-            gh release upload "$TAG_NAME" \
-              release-dist/larp-check-ext-chrome-mv3.zip \
-              release-dist/larp-check-ext-firefox-mv2.zip \
-              release-dist/SHA256SUMS.txt \
-              --clobber
+            gh release upload "$TAG_NAME" "${assets[@]}" --clobber
           else
             args=(--generate-notes --title "$TAG_NAME")
             if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
@@ -155,9 +188,5 @@ jobs:
             if [ "$IS_DRAFT" = "true" ]; then
               args+=(--draft)
             fi
-            gh release create "$TAG_NAME" \
-              release-dist/larp-check-ext-chrome-mv3.zip \
-              release-dist/larp-check-ext-firefox-mv2.zip \
-              release-dist/SHA256SUMS.txt \
-              "${args[@]}"
+            gh release create "$TAG_NAME" "${assets[@]}" "${args[@]}"
           fi
