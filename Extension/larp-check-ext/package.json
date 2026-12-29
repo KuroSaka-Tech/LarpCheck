@@ -38,6 +38,11 @@
     "host_permissions": [
       "https://*/*",
       "$PLASMO_PUBLIC_ANALYSIS_API_HOST_PERMISSION"
-    ]
+    ],
+    "browser_specific_settings": {
+      "gecko": {
+        "id": "larpcheck@shibraj.dev"
+      }
+    }
   }
 }

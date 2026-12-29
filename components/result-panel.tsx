@@ -98,6 +98,51 @@ function deduplicateClaims(claims: FactCheckClaim[]): FactCheckClaim[] {
   return out;
 }
 
+type ClaimReviewCard = {
+  claim: string;
+  publisher: string | null;
+  rating: string | null;
+  title: string | null;
+  safeUrl: string | null;
+};
+
+function buildClaimReviewCards(claims: FactCheckClaim[]): ClaimReviewCard[] {
+  const seen = new Set<string>();
+  const cards: ClaimReviewCard[] = [];
+
+  for (const item of claims) {
+    if (item.sources.length === 0) {
+      const key = `${item.claim.trim().toLowerCase()}|`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      cards.push({
+        claim: item.claim,
+        publisher: null,
+        rating: item.verdict,
+        title: null,
+        safeUrl: null,
+      });
+      continue;
+    }
+
+    for (const src of item.sources) {
+      const safeUrl = normalizeSafeHttpUrl(src.url);
+      const key = `${item.claim.trim().toLowerCase()}|${safeUrl ?? src.title ?? src.publisher ?? ""}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      cards.push({
+        claim: item.claim,
+        publisher: src.publisher,
+        rating: src.rating || item.verdict,
+        title: src.title,
+        safeUrl,
+      });
+    }
+  }
+
+  return cards;
+}
+
 function formatFrameEntry(entry: unknown, index: number): {
   label: string;
   value: string;
@@ -223,9 +268,14 @@ export function ResultPanel({ result, onReset }: ResultPanelProps) {
         </div>
       </div>
 
-      {/* Signal breakdown */}
+      {/* Model Indicators */}
       <div className="mt-6 flex flex-col gap-4">
-        <h3 className="text-sm font-medium text-foreground">Signal breakdown</h3>
+        <div>
+          <h3 className="text-sm font-medium text-foreground">Model Indicators</h3>
+          <p className="mt-1 text-xs text-muted">
+            Probabilistic estimates from AI text, vision, and CLIP models.
+          </p>
+        </div>
         <div className="flex flex-col gap-4">
           <BreakdownRow
             label="Visual manipulation probability"
@@ -271,77 +321,102 @@ export function ResultPanel({ result, onReset }: ResultPanelProps) {
         )}
       </div>
 
-      {/* Fact-check */}
-      {result.fact_check ? (() => {
-        const meta = getFactCheckMeta(result.fact_check.status);
-        const FactIcon = meta.icon;
-        return (
-          <div className="mt-6 border-t border-border pt-5">
-            <div className="flex flex-wrap items-center gap-2">
-              <FactIcon
-                className={`h-4 w-4 shrink-0 ${meta.colorClass}`}
-                strokeWidth={1.5}
-                aria-hidden="true"
-              />
-              <h3 className="text-sm font-medium text-foreground">{meta.label}</h3>
-            </div>
+      {/* Published Fact-Checks (Google ClaimReview) */}
+      <div className="mt-6 border-t border-border pt-5">
+        <h3 className="text-sm font-medium text-foreground">
+          Published Fact-Checks (Google ClaimReview)
+        </h3>
 
-            {result.fact_check.detail ? (
-              <p className="mt-2 text-sm text-secondary">{result.fact_check.detail}</p>
-            ) : null}
+        {result.fact_check ? (() => {
+          const meta = getFactCheckMeta(result.fact_check.status);
+          const FactIcon = meta.icon;
+          const cards = buildClaimReviewCards(dedupedClaims);
 
-            {dedupedClaims.length > 0 ? (
-              <ul className="mt-4 flex flex-col gap-3">
-                {dedupedClaims.map((item, idx) => (
-                  <li
-                    key={`${idx}-${item.claim.slice(0, 40)}`}
-                    className="rounded-[8px] border border-border bg-background/60 p-3.5"
-                  >
-                    <p className="text-sm text-foreground">{item.claim}</p>
-                    {item.verdict ? (
-                      <p className="mt-1 font-mono text-xs text-muted">
-                        Rating: {item.verdict}
-                      </p>
-                    ) : null}
-                    {item.sources.length > 0 ? (
-                      <ul className="mt-2.5 flex flex-col gap-1.5">
-                        {item.sources.map((src, sIdx) => {
-                          const safeUrl = normalizeSafeHttpUrl(src.url);
-                          const label = src.title || src.publisher || safeUrl || "Source";
-                          return (
-                            <li key={`${sIdx}-${safeUrl ?? label}`} className="text-xs text-secondary">
-                              {safeUrl ? (
-                                <a
-                                  href={safeUrl}
-                                  target="_blank"
-                                  rel="noopener noreferrer"
-                                  className="inline-flex items-center gap-1.5 text-foreground underline decoration-border-strong underline-offset-4 transition-colors duration-150 hover:decoration-foreground"
-                                >
-                                  <span>{label}</span>
-                                  <ExternalLink
-                                    className="h-3.5 w-3.5 shrink-0 text-muted"
-                                    strokeWidth={1.5}
-                                    aria-hidden="true"
-                                  />
-                                </a>
-                              ) : (
-                                <span>{label}</span>
-                              )}
-                              {src.publisher ? (
-                                <span className="ml-2 text-muted">{src.publisher}</span>
-                              ) : null}
-                            </li>
-                          );
-                        })}
-                      </ul>
-                    ) : null}
-                  </li>
-                ))}
-              </ul>
-            ) : null}
-          </div>
-        );
-      })() : null}
+          return (
+            <>
+              <div className="mt-2 flex flex-wrap items-center gap-2">
+                <FactIcon
+                  className={`h-4 w-4 shrink-0 ${meta.colorClass}`}
+                  strokeWidth={1.5}
+                  aria-hidden="true"
+                />
+                <span className="text-xs text-secondary">{meta.label}</span>
+              </div>
+
+              {result.fact_check.detail ? (
+                <p className="mt-2 text-sm text-secondary">{result.fact_check.detail}</p>
+              ) : null}
+
+              {cards.length > 0 ? (
+                <ul className="mt-4 flex flex-col gap-3">
+                  {cards.map((card, idx) => {
+                    const content = (
+                      <>
+                        {(card.publisher || card.rating) ? (
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            {card.publisher ? (
+                              <span className="font-mono text-xs text-secondary">
+                                {card.publisher}
+                              </span>
+                            ) : <span />}
+                            {card.rating ? (
+                              <span className="rounded-[6px] border border-border-strong bg-surface px-2 py-0.5 font-mono text-xs text-foreground">
+                                {card.rating}
+                              </span>
+                            ) : null}
+                          </div>
+                        ) : null}
+                        <p className="mt-2 text-sm text-foreground">{card.claim}</p>
+                        {card.safeUrl ? (
+                          <div className="mt-2.5 inline-flex items-center gap-1.5 text-xs text-foreground underline decoration-border-strong underline-offset-4 transition-colors duration-150 group-hover:decoration-foreground">
+                            <span className="break-all">
+                              {card.title || card.safeUrl}
+                            </span>
+                            <ExternalLink
+                              className="h-3.5 w-3.5 shrink-0 text-muted"
+                              strokeWidth={1.5}
+                              aria-hidden="true"
+                            />
+                          </div>
+                        ) : card.title ? (
+                          <p className="mt-2 text-xs text-muted">{card.title}</p>
+                        ) : null}
+                      </>
+                    );
+
+                    return (
+                      <li key={`${idx}-${card.safeUrl ?? card.claim.slice(0, 40)}`}>
+                        {card.safeUrl ? (
+                          <a
+                            href={card.safeUrl}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="group block rounded-[8px] border border-border bg-background/60 p-3.5 transition-colors duration-150 hover:border-border-strong hover:bg-surface-raised"
+                          >
+                            {content}
+                          </a>
+                        ) : (
+                          <div className="rounded-[8px] border border-border bg-background/60 p-3.5">
+                            {content}
+                          </div>
+                        )}
+                      </li>
+                    );
+                  })}
+                </ul>
+              ) : (
+                <p className="mt-3 text-sm text-muted">
+                  No published ClaimReview matches found.
+                </p>
+              )}
+            </>
+          );
+        })() : (
+          <p className="mt-2 text-sm text-muted">
+            No published ClaimReview matches found.
+          </p>
+        )}
+      </div>
 
       {/* Provenance */}
       {result.provenance ? (
